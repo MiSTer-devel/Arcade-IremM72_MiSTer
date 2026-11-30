@@ -1,0 +1,220 @@
+; F2b: the traps (the I/O trap, the FPO trap, CHKIND), POLL, BTCLR, the REP prefix before a
+; non-string opcode, and the 8086 register cells the decode sent to the trap routine (README
+; "F2b"). Function only: measured on the socket (validation/v35s/traps.py, receipts
+; validation/v35s/receipts/f2-*), no clock in these routines is fitted to silicon's timing.
+;
+; The vectored entry (vt_c) is BRK's body (xfer.uasm) with the vector from the word (vec=N:
+; SR_VEC reads the tgt field) and the pushed PC from tmpc: each entry loads tmpc with the PC to
+; push (ist: the instruction's start, its first prefix's offset; or the next instruction's),
+; tmpb with the vector's address, pushes the PSW and changes it (CITF; the I/O trap's CITB also
+; sets BRKI), then joins vt_c: PS pushed, the PC pushed, the vector read, PS:PC loaded, FLUSH, E.
+
+; ---- the I/O trap (vector 19): the dispatch enters here for an I/O form with BRKI 0 (the
+; loader's dsp_f: BRKI as it stands at the E pop). Silicon (f2_iot): every IN / OUT / INM / OUTM
+; form and the REP strings trap before any I/O or memory cycle, CW 0 included; the PC pushed is
+; the instruction's own (a prefix's when it has one); the handler runs with IE and BRK cleared
+; and BRKI set
+routine iot why="(F2b) the I/O trap: silicon's frame (f2_iot); function only"
+    d1=TC s1=PC ist d2=TB s2=VEC vec=IOT     ; tmpc <- the instruction's start; tmpb <- the vector's address (4 x 19)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PSW bus=MEMW seg=SS   ; SP <- SP - 2; the address; the PSW into the write datum; post its push
+    f alu=CITB wf jmp=vt_c                  ; F: the push's end; IE and BRK cleared, BRKI set; the common entry
+
+; ---- the FPO escapes (vector 7): D8-DF with any ModR/M byte, 66 and 67. Silicon (f2_fpo): no
+; memory cycle for a memory operand; the PC pushed is the escape's own (a prefix's: REP or a
+; segment prefix before it); IE and BRK cleared, BRKI kept. The ModR/M and displacement bytes are
+; not popped: the FLUSH discards them
+routine fpo op=D8-DF mod=any why="(F2b) the FPO trap: silicon's frame (f2_fpo); function only"
+    d1=TC s1=PC ist d2=TB s2=VEC vec=FPO      ; tmpc <- the instruction's start; tmpb <- the vector's address (4 x 7)
+    jmp=fpo_c                               ; the push of the PSW
+
+routine fpo_rep op=D8-DF,66,67 page=rep why="(F2b) a REP prefix before an escape: the trap pushes the prefix's offset (f2_fpo); function only"
+    d1=TC s1=PC ist d2=TB s2=VEC vec=FPO      ; tmpc <- the instruction's start (the REP's); tmpb <- the vector's address (4 x 7)
+    jmp=fpo_c                               ; the push of the PSW
+
+routine fpo2 op=66,67 why="(F2b) the FPO2 escapes: as D8-DF (f2_fpo); function only"
+    d1=TC s1=PC ist d2=TB s2=VEC vec=FPO      ; tmpc <- the instruction's start; tmpb <- the vector's address (4 x 7)
+fpo_c: rb=SP wid=WORD alu=DEC2 ax=RB        ; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PSW bus=MEMW seg=SS   ; SP <- SP - 2; the address; the PSW into the write datum; post its push
+    f alu=CITF wf jmp=vt_c                  ; F: the push's end; IE and BRK cleared; the common entry
+
+; ---- CHKIND reg16,mem32 (62 /r, a memory operand): the lower bound at the EA, the upper at EA + 2,
+; compared signed (f2_chk: 0 within FFF0..0010, 8000 below 0010); out of range: vector 5 with the
+; next instruction's PC pushed (silicon pushes the PC after CHKIND); the flags kept
+routine chkind op=62 mod=mem ea=bare why="(F2b) CHKIND: silicon's reads, compare and frame (f2_chk); function only"
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index + displacement; the reservation
+    bus=MEMR wid=WORD                       ; post the lower bound's read
+    f d1=TA s1=OPR alu=INC2 ax=ADDR         ; F: the lower bound into tmpa; the upper's address
+    d1=ADDR s1=SIG bus=MEMR wid=WORD        ; post the upper bound's read
+    f d1=TB s1=OPR                          ; F: the upper bound into tmpb
+    ra=REG wid=WORD alu=LTS ax=RA ay=TA     ; SIGMA's sign <- the register < the lower bound (signed)
+    jc=SGN:chk_t                            ; below: the trap
+    ra=REG wid=WORD alu=LTS ax=TB ay=RA     ; SIGMA's sign <- the upper bound < the register (signed)
+    jc=SGN:chk_t                            ; above: the trap
+    e                                       ; E: within the bounds
+chk_t: d1=TC s1=PC d2=TB s2=VEC vec=CHK       ; tmpc <- the next instruction's offset; tmpb <- the vector's address (4 x 5)
+    jmp=fpo_c                               ; the push of the PSW (CITF) and the common entry
+
+; ---- the common entry: PS and the PC (tmpc) pushed, the vector at tmpb read, PS:PC loaded
+vt_c: rb=SP wid=WORD alu=DEC2 ax=RB         ; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA bus=MEMW seg=SS   ; SP <- SP - 2; the address; PS into the write datum; post its push
+    f                                       ; F: the push's end
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TC bus=MEMW seg=SS   ; SP <- SP - 2; the address; the PC (tmpc) into the write datum; post its push
+    f                                       ; F: the push's end
+    d1=ADDR s1=TB bus=MEMR seg=ZERO wid=WORD   ; post the vector's offset read at 0:4n
+    f d1=TC s1=OPR alu=INC2 ax=ADDR         ; F: the offset into tmpc; the segment's address
+    d1=ADDR s1=SIG bus=MEMR seg=ZERO wid=WORD  ; post the segment's read at 0:4n + 2
+    f d1=TA s1=OPR                          ; F: the segment into tmpa
+    wr=PS wid=WORD ws=TA alu=PASS ax=TC     ; PS <- the vector's segment; the offset into SIGMA
+    flush                                   ; FLUSH: the stream from the vector
+    e                                       ; E: the handler's opcode
+
+; ---- POLL (9B): waits while P14 reads high (f2_poll: the INT pin held high, POLL ends after the
+; schedule drops it); P14 reads low unless PM1 bit 4 makes it an input (the data book)
+routine poll op=9B why="(F2b) POLL: the pin tested until it reads low (f2_poll); function only"
+pl_t: alu=P14                               ; SIGMA's sign <- P14
+    jc=SGN:pl_t                             ; high: test again
+    e                                       ; E: low
+
+; ---- BTCLR sfr, bit, disp8 (0F 9C): the SFR at IDB:F00 + sfr read; its bit (the low three bits
+; of the byte) set: cleared, written back, and the branch by disp8 from the next instruction;
+; clear: no write, no branch; the flags kept (f2_btclr)
+routine btclr op=9C page=0f why="(F2b) BTCLR: the read, the test, the write and the branch (f2_btclr); function only"
+    pop=il                                  ; pop the SFR's offset (into IL)
+    pop=dh                                  ; pop the bit number (into DH)
+    pop=dl                                  ; pop the displacement (into DL)
+    alu=SFRA ax=IMM8                        ; SIGMA <- 0F00h + the offset
+    d1=ADDR s1=SIG bus=MEMR seg=IDB wid=BYTE alu=BTM ax=DISP   ; post the SFR's read at IDB:F00 + the offset; SIGMA <- the bit's mask
+    d1=TB s1=SIG                            ; the mask into tmpb
+    f d1=TA s1=OPR wid=BYTE alu=AND ax=OPR ay=TB   ; F: the SFR into tmpa; SIGMA <- it AND the mask
+    jnc=SNZ:btc_n                           ; the bit clear: no branch
+    wid=BYTE alu=BTC ax=TA ay=TB            ; SIGMA <- the SFR with the bit cleared
+    d1=OPRW s1=SIG bus=MEMW seg=IDB wid=BYTE   ; post its write back
+    f alu=SEXT ax=DISP                      ; F: the write's end; SIGMA <- the displacement sign-extended
+    alu=ADD ax=PC ay=SIG                    ; the target: the next instruction + the displacement
+    flush                                   ; FLUSH: the stream from the target
+    e                                       ; E: the target's opcode
+btc_n: e                                    ; E: the next instruction
+
+; ---- a REP prefix (F2 F3 64 65) before a non-string opcode: silicon runs the opcode once, the
+; prefix ignored, CW kept (traps.py's rep series); the stream is refetched from the opcode's
+; offset (the byte after the prefix) and it runs as an instruction of its own. (F5c) The segment
+; prefixes too: refetched, the prefix runs as its own (the override reaches the opcode, CW kept:
+; f5r repseg, 220 cases; the REP's offset is the instruction's start: f5a_030 REP DS1: FPO1 D8
+; pushes it). (F5d) The four segment prefixes and BUSLOCK after a REP are zz_late.uasm's rep_sx /
+; rep_lk: the opcode after them re-enters the REP page (a string repeated, f5r repsegstr)
+routine rep_nx op=00-25,27-2D,2F-35,37-3D,3F-63,68-6B,70-A3,A8,A9,B0-D7,E0-EF,F1,F4-FF page=rep why="(F2b) REP before a non-string opcode: the opcode refetched without the prefix (traps.py rep series); function only"
+    wid=WORD alu=DEC ax=PC                  ; SIGMA <- the opcode's offset (the byte before the pointer)
+    flush                                   ; FLUSH: the stream from it
+    pfx e nb                                ; E: the opcode, the prefix dropped; (F5b) pfx: a segment prefix before the REP kept; nb: REP and the opcode one instruction (no interrupt or single step between them: f5c_007, REP SUBC under the step pushes the next instruction)
+
+; ---- the 0F holes silicon runs as plain NOPs of three and four bytes (traps.py's 0f series: no
+; register, flag or bus effect; the bytes after the second byte consumed). The decode's lengths
+; (v35_upage, the arriving byte's tag) do not know them: the stream is refetched past the extra
+; bytes instead (SR_PC: the byte after the second byte, whether or not the staging slot holds it)
+routine nop0f3 op=30,32,35-38,3A,3D-3F page=0f why="(F2b) a three-byte 0F NOP: the stream refetched past its third byte (traps.py 0f series); function only"
+    wid=WORD alu=INC ax=PC                  ; SIGMA <- the offset after the third byte
+    flush                                   ; FLUSH: the stream from it
+    e                                       ; E: the next instruction
+
+routine nop0f4 op=CA,CC,D2,D4,EA,EC,F2,F4 page=0f why="(F2b) a four-byte 0F NOP: the stream refetched past its fourth byte (traps.py 0f series); function only"
+    wid=WORD alu=INC2 ax=PC                 ; SIGMA <- the offset after the fourth byte
+    flush                                   ; FLUSH: the stream from it
+    e                                       ; E: the next instruction
+
+; ---- the 8086 register cells (f2_legit; the /1-/7 aliases: traps.py's modrm series)
+routine pop_rm op=8F mod=reg why="(F2b) POP reg16 by 8F: every reg field (silicon's /1-/7 are /0); function only"
+    rb=SP wid=WORD d1=ADDR s1=RB bus=MEMR seg=SS   ; SP into the address register; post the read at SS:SP
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG                   ; SP <- SP + 2
+    f wr=RM wid=WORD ws=OPR e               ; F: the datum into the register; E
+
+routine push_rm op=FF mod=reg reg=6 why="(F2b) PUSH reg16 by FF /6: the register read before SP's write (silicon's PUSH SP by FF /6 pushes SP, 54 pushes SP - 2: f2_legit); function only"
+    ra=RM wid=WORD d1=TA s1=RA              ; the register into tmpa
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TA   ; SP <- SP - 2; the address; the datum
+    bus=MEMW seg=SS wid=WORD                ; post the write
+    e                                       ; E: held until the write's end
+
+routine mov_rmi8 op=C6 mod=reg why="(F2b) MOV reg8,imm8 by C6: every reg field (silicon's /1-/7 are /0); function only"
+    pop=il                                  ; pop the immediate
+    wr=RM ws=IMM e                          ; the register <- the immediate; E
+
+routine mov_rmi16 op=C7 mod=reg why="(F2b) MOV reg16,imm16 by C7: every reg field (silicon's /1-/7 are /0); function only"
+    pop=il                                  ; pop the immediate's low byte
+    pop=ih                                  ; pop its high byte
+    wr=RM ws=IMM e                          ; the register <- the immediate; E
+
+; ---- (F3) the interrupt entry: the dispatch enters here instead of the instruction it popped
+; when the controller's request (IE 1 at this start and at the last one), NMI or the single step
+; (PSW.BRK at this start and the last) is taken (v35_loader `go`). The PC pushed is the start of
+; the instruction not executed (ist: its first prefix's offset); IVEC gives 4 x the vector the
+; controller latched with the take and acknowledges it (the source's IF cleared and its level set
+; in ISPR; NMI's request cleared); the PSW pushed, IE and BRK cleared (MD unchanged: f3_vec),
+; then the common entry. Silicon (f3_vec, f3_prio, f3_step): vectors 24-26 INTP0-2, 2 NMI, 1 the
+; single step, and the internal sources' 12-31 by a store of their IF bit
+; (F3b) IVEC's SIGMA names the take's kind as well: bit 15 set a bank-switch take (ENCS 1: the
+; level in bits 2:0, the new bank; urom/bank.uasm bsw_i), 0 the INT take (the vector from the two
+; acknowledge cycles: int_a), else 4 x the vector
+routine intr why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 12) the acknowledge's entry words before INT 3's request word; (F3) the interrupt entry: silicon's frame (f3_vec, f3_prio, f3_step); (F3b) the bank switch (f3_bsw), INT (f3_int); function only"
+    d1=TC s1=PC ist alu=IVEC                ; tmpc <- the instruction's start; SIGMA <- 4 x the vector taken (or the kind); the acknowledge
+    d1=TB s1=SIG jc=SGN:bsw_q               ; (F3b) a bank-switch take: the bank switch (bank.uasm); (F4b) or a macro service (tmpb <- the kind)
+    d1=ADDR s1=ZERO jnc=SNZ:int_a           ; (F3b) the INT take: the acknowledge cycles; (qprobe round 16) the address register 0: the acknowledge's byte is read on D7-D0 (an odd address left there took the high lane: the vector read as 90h in the direct sim); the vectored path loads it again (iv_c)
+; (F4d) the vectored entry in silicon's order, BRK's body (f4_tm tm01 against F37 brk3: the
+; vector's offset read, the PSW pushed, the segment read, PS pushed, the PC pushed, 48 clocks from
+; the offset's read to the handler's fetch on both); continued in xfer_vt.uasm (iv_x)
+; (qprobe round 12-13, spec 8 A1 / spec 9 C1) the acknowledge is INT 3's sequence from its
+; request word (xfer.uasm brk_y), entered so that the first cycle starts 16 clocks after the
+; boundary (INT 3's: 12; three words more of entry); tmpc holds the interrupted instruction's
+; start (pushed last), the address register the vector's address
+; (WO43) the acknowledge proper (the source's IF cleared, its level set in ISPR, NMI's request
+; cleared, the in-service scan restarted: v35_intc `ak_l`) is the take's second IVEC word, the
+; entry's word on the boundary + 10 (V0 - 6 in the core's clocks): passage11 (f5_pl / pn / pq /
+; po), silicon's level-0 clock two scan clocks behind it and the request flag's clear beside it.
+; The first IVEC (above) only names the kind and the vector (the branches); a macro service
+; clears its IF there (its only IVEC); the bank switch acknowledges on xfer_dma.uasm's jump to
+; bsw_i, a clock earlier (passage11 pr_bank); INT's entry (int_a) and the single step have none
+iv_c: d1=ADDR s1=SIG                        ; the vector's address (IVEC's or the INT acknowledge's) into the address register
+    open call=w4                            ; OPEN: (qprobe round 12) five words with no act (the call and the shared delay's 4)
+    alu=IVEC jmp=iv_t                       ; (WO43) the acknowledge (the take's second IVEC: the source's IF cleared, its level set in ISPR, NMI's request cleared, the scan restarted; SIGMA as the first's): the boundary + 10, V0 - 6 (passage11); then INT 3's request word (zz_late.uasm iv_t: the cycle 16 clocks after the boundary)
+
+; ---- (F3b) INT: the acknowledge (silicon, f3_int: two /INTAK pulses, no strobe, the vector on
+; D7-D0; the harness answers both), the second's byte the vector; then the vectored entry (no
+; ISPR bit: f3_int's handlers read ISPR 00). (qprobe round 15, spec 11 I7, Q55) one bus cycle of
+; six clocks carries both pulses (v35_bus IA_LEN: low two, high one, low two), the byte taken at
+; its end; the table's offset read ten clocks after the second pulse (four words to INT 3's
+; request word: P + 23 against the vectored source's P + 19)
+int_a: bus=INTA wid=BYTE                    ; post the acknowledge (both pulses)
+    f alu=VEC4 ax=OPR                       ; F: SIGMA <- 4 x the vector byte
+    d1=ADDR s1=SIG                          ; the vector's address into the address register
+    open call=w1                            ; OPEN: (qprobe round 15) two words with no act (the call and the shared delay's 1)
+    open jmp=brk_y                          ; OPEN: a word with no act; INT 3's request word
+
+; ---- (F3) the divide error (vector 0): DIVU / DIV with a zero divisor or a quotient out of
+; range. Silicon (f3_trap): the PC pushed is the next instruction's; the registers unchanged; the
+; flags as the divide left them; IE and BRK cleared
+dve: trap d1=TC s1=PC d2=TB s2=VEC vec=DIV   ; the divide error raised (the function bench's strobe); tmpc <- the next instruction's offset; tmpb <- the vector's address (0)
+    jmp=fpo_c                               ; the push of the PSW (CITF) and the common entry
+
+; ---- (F3) FINT (0F 92): the highest-priority level in service cleared in ISPR (f3_prio: FINT
+; with 24h in service leaves 20h, then 00h; with none, nothing). (WO41) Silicon's FINT is two
+; steps of one shape (passage9, f5_pk_*: 520 of 520 windows, 0 to 4 waits, the level in service
+; not entering): each step is a word and a word held while a fetch cycle that started on the
+; first word's clock runs (two clocks with no such fetch, else to that cycle's end). Step 1 runs
+; from FINT's first word; FINT's second byte is released on that word (the loader's page-byte
+; release on the routine's first word) and the next opcode not before step 2's E word, so a fetch
+; the release starts from an idle bus starts on step 2's first clock. Step 2 is the E word and the
+; dispatch word (the boundary's wait). The step-1 hold is the V word's wait (a fetch running then,
+; not on its last clock), the same wait the dispatch word has for a fetch. No ISPR term, no
+; constant a wait, no bus hold. Replaces work order 40's six-clock routine.
+routine fint op=92 page=0f book="FINT" diff=2 why="(F3) FINT: the controller's ISPR (f3_prio); (WO41) silicon longer than the book (measured: silicon's two steps (passage9 RESULTS, the rule: each a word and a word held while a fetch started on the first word's clock runs; 4 clocks with no fetch, the book 2): step 1 the clear and V's wait, step 2 E and the dispatch)"
+    alu=FINT                                ; (WO41) step 1, first word: FINT's second byte released (the page byte's release on the routine's first word); the controller clears the highest-priority level in service
+    rl=x bi alt                             ; (WO41) step 1, second word: held while a fetch that started on the first word's clock runs, not on its last clock (V's wait); no byte released
+    e ro seg=NBI                            ; (WO41) step 2: E (the next opcode released: a fetch it starts from an idle bus starts now); the dispatch word follows with the boundary's wait; (F5c) NBI: no maskable interrupt or single step at the next start (f5_step)
+
+; ---- (F3) 0F 9A: vector 1 with the next instruction's offset pushed (F2b's undefined series;
+; f3_trap op_0f9a: the PSW pushed as it stands, IE and BRK cleared)
+routine op0f9a op=9A page=0f why="(F3) 0F 9A: the single step's vector, the next PC (f3_trap); function only"
+    d1=TC s1=PC d2=TB s2=VEC vec=STEP       ; tmpc <- the next instruction's offset; tmpb <- the vector's address (4 x 1)
+    jmp=fpo_c                               ; the push of the PSW (CITF) and the common entry

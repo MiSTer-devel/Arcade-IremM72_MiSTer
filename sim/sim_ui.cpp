@@ -606,7 +606,6 @@ class ROMWindow : public Window
         mTabs.emplace_back("BG B", gSimCore.Memory(MemoryRegion::BG_B_ROM));
         mTabs.emplace_back("Sound", gSimCore.Memory(MemoryRegion::SOUND_ROM));
         mTabs.emplace_back("Samples", gSimCore.Memory(MemoryRegion::SAMPLE_ROM));
-        mTabs.emplace_back("MCU", gSimCore.Memory(MemoryRegion::MCU_ROM));
     }
 
     void Draw()
@@ -660,8 +659,6 @@ class RAMWindow : public Window
         mTabs.emplace_back("VRAM A", gSimCore.Memory(MemoryRegion::VRAM_A));
         mTabs.emplace_back("VRAM B", gSimCore.Memory(MemoryRegion::VRAM_B));
         mTabs.emplace_back("Sprite", gSimCore.Memory(MemoryRegion::SPRITE_RAM));
-        mTabs.emplace_back("MCU", gSimCore.Memory(MemoryRegion::MCU_RAM));
-        mTabs.emplace_back("MCU Shared", gSimCore.Memory(MemoryRegion::MCU_SHARED_RAM));
     }
 
     void Draw()

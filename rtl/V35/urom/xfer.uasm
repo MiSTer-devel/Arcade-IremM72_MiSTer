@@ -1,0 +1,620 @@
+; MX2 the transfers (README "MX2"). Each routine is the data book's formula as its first draft
+; (the book check: the routine's clocks to the FLUSH, the refill's first fetch at W = 0, the E
+; word and its post-E word); where silicon's events (the frozen model, exact on the run named)
+; place the FLUSH later, the extra words are OPEN and declared "silicon longer than the book".
+;
+; The acts (one a word unless merged):
+;   the target's add      SIGMA <- PC + the displacement (SR_PC: the instruction pointer, the
+;                         byte after the routine's last pop; IMM: the displacement, a byte
+;                         sign-extended (the short forms' format) or a word)
+;   the decide            a jump on the format's condition (CD_XC: the PSW's sixteen for 70-7F,
+;                         the counter tests of the loop forms on SIGMA) or on SIGMA (CD_SNZ)
+;   fw                    the not-taken decide's wait: while a fetch cycle runs or delivers its
+;                         word (the frozen model's untaken=wait, nfgap 1)
+;   SUSP                  prefetching suspended from the word to the FLUSH; the word waits while
+;                         a fetch cycle runs (the V20 ROM's SUSP; the model's flush_held and the
+;                         flush's gap after the last fetch)
+;   FLUSH                 the queue and the staging register emptied, the stream from SIGMA in PS
+;                         (the queue's flush; the refill's first fetch issues on its clock)
+;   E                     after a FLUSH it pops the target's opcode once the refill's fetch run
+;                         has ended (the sequencer's refill gate: no fetch in flight, the line
+;                         down at the last clock's end)
+; A short transfer's displacement is popped by the E word with its opcode (the decode's e2: the
+; model's take on the start clock) and arms the take sync: the routine's first word waits for
+; the word the pop's room asked for (the model's exec clocks start on its delivery).
+
+; ---- BR short (EB): V20 JMP short 0158-015B (Q -> tmpbL, SUSP, PC -> tmpa, SIGMA -> PC FLUSH)
+routine br_short op=EB book="BR short-label" diff=-1 why="OPEN: book error of one in the book check's machine (nine words, the E word waiting for the refill's first fetch issued on the flush's clock: 11; on silicon the target's fetch starts five clocks after the flush and the dispatch waits for four bytes, the qprobe j0 / j1 runs); (qprobe rule 6) BR short is `. . . P . . F N .`: the displacement released on the fourth word, F (the flush, the seventh) waits while a fetch cycle runs (rule 5: nothing is fetched after it and the target's fetch starts five clocks later, the queue's flush wait), N the eighth (waits for the target's byte), E the ninth (waits for four bytes of the new stream: the sequencer's rule 4c): 9 (the qprobe j0 / j1 runs, all exact; F23-push-br-n0-pE-w0's flush six after the last fetch's end is rule 5's wait and latency); the book's 12 places the flush later; the target's add, two words with no act, the release, two more, FLUSH, E"
+    alu=ADD ax=PC ay=IMM                    ; the target: the instruction pointer + the displacement
+    open call=w1                            ; OPEN: a book clock with no act (BR short 12) (2 clocks: the call and the shared delay's 1)
+    rl=1 bi                                 ; (qprobe rule 3) P: the displacement (popped by the E word with the opcode) released; (qprobe round 19, Q86, spec 15 A1) B: bus-idle (waits while a pin cycle started earlier runs: `. . . BP . . F N .`, as Bcond's decide)
+    open call=w1                            ; OPEN: a book clock with no act (BR short 12) (2 clocks: the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target; (qprobe rule 5) waits while a fetch cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; (qprobe) ro: released
+
+; ---- Bcond (70-7F): V20 JCC 0034-0039 (Q -> tmpbL ALU ADD, JMP OPC, E; taken SUSP, FLUSH E)
+routine bcond op=70-7F book="BC/BZ/BNZ/BNC short-label (Bcond)" diff=nt:+0,t:+0 why="OPEN: (qprobe round 10, Q27) not taken `. . . BP . . BN .`, taken `. . . BP . . . B . . F N .` (the qprobe jz / jnz and ic-* / id-* runs): the fourth word (the decide, the displacement released) is bus-idle: behind a short predecessor at an even address it waits for the fetch its own opcode's pop started; taken, a second bus-idle word four words after the displacement; the target's add, two words with no act, the decide (BP); not taken two words with no act, E (BN); taken three words with no act, B, two words with no act, FLUSH (F), E; the book's 8 and 15"
+    alu=ADD ax=PC ay=IMM call=w2            ; the target: the instruction pointer + the displacement; OPEN words: (qprobe round 10) the second and third words with no act (the call and the shared delay's 2)
+    jc=XC:bc_t rl=1 bi                      ; the decide: the condition on the PSW (the encoding's); (qprobe round 10, Q27) B P: bus-idle (waits while a pin cycle started earlier runs), the displacement released
+    open call=w1                            ; OPEN: (qprobe round 10) not taken: two words with no act (the call and the shared delay's 1)
+    e bi ro                                 ; not taken: E; (qprobe) bi: bus-idle; ro: the next opcode released (B N)
+bc_t: open call=w2                          ; OPEN: (qprobe round 10) taken: three words with no act (the call and the shared delay's 2)
+    bi                                      ; (qprobe round 10, Q27) taken: B, four words after the displacement
+    open call=w1                            ; OPEN: (qprobe round 10) taken: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target; (qprobe rule 5) waits while a pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; (qprobe) ro: released
+
+; ---- BR near (E9): V20 JMP near 0154-0157 (Q -> tmpbL, Q -> tmpbH, PC -> tmpa SUSP, FLUSH E)
+routine br_near op=E9 book="BR near-label" why="OPEN: (qprobe round 8, Q21) BR near is `. . . . PP . . F N .` (the qprobe fl-jn / fl-jn1 / jn runs): the displacement popped on the fourth and fifth words and released on the fifth, the target's add, two words with no act, F (the flush, bus-idle: waits while a fetch's pin cycle runs) three clocks after the last input, N, the dispatch; the target's fetch five clocks after the flush word (the queue's flush wait): one tail for every transfer; the book's 12 in the book check's machine; before round 8: the immediate's latency, the pops, the add, SUSP, FLUSH, E (F23-push-brnear-n0-pE-w0)"
+    open call=w2                            ; OPEN: (qprobe round 8) a word with no act (3 clocks: the call and the shared delay's 2)
+    pop=il                                  ; pop the displacement's low byte (its release is the next word's)
+    pop=ih rl=2                             ; pop its high byte; (qprobe round 8) PP: both displacement bytes released
+    alu=ADD ax=PC ay=IMM                    ; the target: the instruction pointer + the displacement
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the target; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; (qprobe) ro: released
+
+; ---- DBNZ (E2): V20 LOOP 013C-013F, 0138-013B (CX - 1, JMP NZ; PC + disp, FLUSH E)
+routine dbnz op=E2 book="DBNZ" lead=2 diff=t:+0,nt:+2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 10, Q27 / Q28) DBNZ is taken `. . . B . . P . . B . . F N .`, not taken `. . . B . . P . BN .`, with lead 2 (its boundary no sooner than two clocks after its opcode's release: the decode's lead, MOV sreg,r's; the qprobe id-* / ie-* runs): CW - 1, CW written, a word with no act, B (the bus-idle fourth word), two words with no act, the displacement released (P) and the count test; not taken a word with no act, E bus-idle (BN); taken a word with no act, the target's add, B (three words after the displacement), two words with no act, FLUSH (F), E"
+    rb=CW wid=WORD alu=DEC ax=RB            ; CW - 1 (no flags)
+    wr=CW wid=WORD ws=SIG call=w1           ; CW <- CW - 1; OPEN: (qprobe round 10) the third word with no act (the call and the shared delay's 1)
+dbnz_b: bi call=w2                          ; (qprobe round 10, Q27) B: the bus-idle fourth word; OPEN: two words with no act (the call and the shared delay's 2)
+    jc=SNZ:dbnz_t rl=1                      ; the count test (taken while CW - 1, in SIGMA since the first word, is not zero; DBNZE / DBNZNE's too); P: the displacement (popped by the E word with the opcode) released
+dbnz_n: open                                ; OPEN: (qprobe round 10) not taken: a word with no act
+    e bi ro                                 ; E (not taken); bi: bus-idle; ro: the next opcode released (B N)
+dbnz_t: alu=ADD ax=PC ay=IMM                ; taken: the target: the instruction pointer + the displacement
+    open                                    ; OPEN: (qprobe round 10) taken: a word with no act
+    bi call=w2                              ; (qprobe round 10, Q24) taken: B, three words after the displacement; OPEN: two words with no act (the call and the shared delay's 2)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- DBNZNE / DBNZE (E0 / E1): V20 LOOPNZ / LOOPZ 0134-013B (JMP REP: the count and Z)
+routine dbnz_z op=E0,E1 book="DBNZE" diff=t:1,nt:0 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q43) DBNZE / DBNZNE (E1 / E0) are not DBNZ's routine and have no lead (the qprobe dbnze runs, 60 / 60): taken `. . . B . . . P . . B . . F N .`; not taken with the flag false and CW not 0 `. . . B . . PN .` (BCWZ's not-taken routine); CW 0 with the flag true `. . . B . . . P . BN .`; CW 0 with the flag false `. . . B P . BN .`"
+    rb=CW wid=WORD alu=DEC ax=RB            ; CW - 1 (no flags)
+    wr=CW wid=WORD ws=SIG                   ; CW <- CW - 1
+    jnc=SNZ:dz_z0                           ; the count test (CW - 1 zero: the count's exits)
+    bi jnc=XC:dz_b                          ; (qprobe round 13, Q43) B: the bus-idle fourth word; the flag test (DBNZNE continues on NZ, DBNZE on Z): false, the flag's exit
+    alu=ADD ax=PC ay=IMM                    ; taken: the target: the instruction pointer + the displacement
+    open call=w1                            ; OPEN: (qprobe round 13, Q43) taken: two words with no act (the call and the shared delay's 1)
+    rl=1                                    ; (qprobe round 13, Q43) P: the displacement released (the eighth word)
+    open call=w1                            ; OPEN: (qprobe round 13, Q43) two words with no act (the call and the shared delay's 1)
+    bi                                      ; (qprobe round 13, Q43) B: three words after the displacement
+    open call=w1                            ; OPEN: (qprobe round 13, Q43) two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+dz_b: open call=w1                          ; OPEN: (qprobe round 13, Q43) not taken, the flag false: two words with no act (the call and the shared delay's 1)
+    e ro rl=1                               ; E: P N: the displacement and the next opcode released
+dz_z0: bi jnc=XC:dz_d                       ; (qprobe round 13, Q43) B: the bus-idle fourth word (CW 0); the flag test
+    open call=w2                            ; OPEN: (qprobe round 13, Q43) CW 0, the flag true: three words with no act (the call and the shared delay's 2)
+    rl=1                                    ; (qprobe round 13, Q43) P: the displacement released
+    open                                    ; OPEN: (qprobe round 13, Q43) a word with no act
+    e ro bi                                 ; E: B N
+dz_d: rl=1                                  ; (qprobe round 13, Q43) CW 0, the flag false: P (the fifth word)
+    open                                    ; OPEN: (qprobe round 13, Q43) a word with no act
+    e ro bi                                 ; E: B N
+
+; ---- BCWZ (E3): V20 JCXZ 0140-0143 (CX PASS, JMP Z; FLUSH E)
+routine bcwz op=E3 book="BCWZ short-label" diff=t:-1,nt:+0 why="OPEN: (qprobe round 10, Q27) BCWZ is taken `. . . B . . P . . F N .`, not taken `. . . B . . PN .` (no lead; the qprobe ie-cxz / ie-cxn runs; taken one under the book: book error of one, F35-out-cw-bcwz-t-n0-pE-w0): CW into SIGMA, two words with no act, B (the bus-idle fourth word), two words with no act and the zero test; not taken E with the displacement released (P N); taken the displacement released with the target's add, two words with no act, FLUSH (F) three words after the displacement, E"
+    rb=CW wid=WORD alu=PASS ax=RB           ; CW into SIGMA
+    open call=w1                            ; OPEN: (qprobe round 10) the second and third words with no act ((work order 26) the delay call takes its own first clock as a word: L40) (the call and the shared delay's 1)
+    bi call=w1                              ; (qprobe round 10, Q27) B: the bus-idle fourth word; OPEN: a word with no act (the call and the shared delay's 1)
+    jc=XC:bcwz_t                            ; the test (taken when CW is zero)
+    e ro rl=1                               ; E (not taken): P N: the displacement and the next opcode released
+bcwz_t: alu=ADD ax=PC ay=IMM rl=1 call=w2   ; taken: the target; P: the displacement released; OPEN: two words with no act (the call and the shared delay's 2)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- CALL near (E8): V20 CALL near 014C-0151 (Q, Q, SP - 2, SUSP, PC + disp, FLUSH, MEMW SS E)
+; The displacement is popped as a displacement (DL DH: no take sync), the push's reservation raised
+; on its last pop: the frozen model posts the push on the displacement's take (post_on_take: no
+; take sync; the posted write holds the fetches from then)
+routine call_near op=E8 book="CALL near-proc" why="OPEN: (qprobe round 8, Q21) CALL near is `. . . . PP . Y D . . F N .` (the qprobe fl-call / cr runs): SP - 2, the displacement popped on the fourth and fifth words and released on the fifth (SP and the address), the return address into the write datum, Y (the request word: the push due four clocks after it, posted three words later), two words with no act, the push's post, D (F: the push's end), the target's add, a word with no act, F (the flush, bus-idle) three clocks after the write's end, N, the dispatch (the target's fetch five clocks after the flush word: one tail for every transfer); the book's 21 in the book check's machine; before round 8: the push posted at S+9, F with SUSP, the target's add, six words, FLUSH, E (F23-push-call-pE-w0) (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, a word count read from the pins: the push posted three words later (a mode post p1 / p0 with two words under it: 3 words; silicon's push on Y + 7); why silicon has the words is not known"
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    pop=dl wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG   ; pop the displacement's low byte; SP <- SP - 2; the address register
+    pop=dh rl=2                             ; pop its high byte; (qprobe round 8) PP: both displacement bytes released
+    d1=OPRW s1=PC                           ; the return address (the byte after the displacement) into the write datum
+    rl=x bi                                 ; (qprobe round 8) Y: the request word (the push due four clocks after it, posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; post the push at SS:SP (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    open                                    ; OPEN: (WO47) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    open                                    ; OPEN: (WO47) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f                                       ; D: F: the push's end
+    alu=ADD ax=PC ay=DISP                   ; the target: the instruction pointer + the displacement
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the target; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- RET (C3): V20 RET 00F0-00F3 (SP -> IND SUSP MEMR SS, INC2, SP, OPR -> PC F E FLUSH)
+routine ret op=C3 book="RET" diff=-2 lead=2 why="(r24, work order 20 A5, Q114) lead 2: the boundary into RET near no sooner than two clocks after its opcode's release (MOV sreg's); OPEN: (qprobe round 8, Q21) RET is `. . Y D . . F N .` (the qprobe fl-ret / ld-ret / cr runs): SP into the address register, SP + 2, SP's write with Y (the request word: the read due four clocks after it, posted three words later), two words with no act, the read's post, D (F: the return address into tmpa), the target into SIGMA, a word with no act, F (the flush, bus-idle) three clocks after the read's end, N, the dispatch (the target's fetch five clocks after the flush word: one tail for every transfer); book error of two in the book check's machine (its refill fetch on the flush's clock); before round 8: the read's post at S+5, F with SUSP, SP, five words, FLUSH, E (F23-push-callret-pE-w0)"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- SP + 2; (qprobe round 8) Y: the request word (the read due four clocks after it, posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:SP (a word; the address register: SP before the add) (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the return address into tmpa
+    alu=PASS ax=TA                          ; the target into SIGMA
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the return address; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- BR far (EA; the reset vector's): V20 JMP far 015C-0161 (four Q pops, tmpa -> CS SUSP,
+; tmpb -> PC E FLUSH). The offset is popped as a displacement (DL DH: the frozen model's chained
+; take, no take sync), the segment as an immediate (IL IH: the take sync armed)
+routine br_far op=EA book="BR far-label" diff=1 why="OPEN: (qprobe round 8, Q21) BR far is `. . . . PP . Q . PP . . F N .` with Q on the seventh word (WO45, the wstore3 set f5_wu_k_r1 cf: without it a five-held continuation started on S + 7 behind the fetch the offset's release started, the strict segment word waited it out and both pushes came 2 clocks late, 3 of 8 windows; before: built without Q, the work order: the far forms' Q not built; the qprobe fl / jfar runs at W = 0): the offset popped on the fourth and fifth words and released on the fifth, two words with no act, the segment popped on the eighth and ninth and released on the ninth, PS with the target, a word with no act, F (the flush, bus-idle) three clocks after the last input, N, the dispatch (the target's fetch five clocks after the flush word: one tail for every transfer); one beyond the book's 15 in the book check's machine; before round 8: the immediate's latency, the pops, SUSP, FLUSH, E (F35-push-far-brf-n0-pE-w0)"
+    open call=w2                            ; OPEN: (qprobe round 8) a word with no act (3 clocks: the call and the shared delay's 2)
+    pop=dl                                  ; pop the offset's low byte
+    pop=dh rl=2                             ; pop its high byte; (qprobe round 8) PP: both offset bytes released
+    open                                    ; OPEN: (qprobe round 8) a word with no act (the sixth)
+    rl=x bi                                 ; (WO45) Q: the seventh word, a word the bus unit sees as a request (qprobe Q21: in the far forms the word two after the offset's release counts as a request for Q8's rule, REQ_PRI: no five-held continuation behind it); the memory request word's code (rl=x bi: REQ_PRI's rqx, and on a fetch's last clock no back-to-back fetch behind it), no cycle posted
+    pop=il                                  ; pop the segment's low byte
+    pop=ih rl=2 strict                      ; pop its high byte; (qprobe round 8) PP: both segment bytes released; (qprobe round 20, spec 16 A1 / Q89) I: the segment word strict (waits also on the clock a chained fetch starts)
+    wr=PS wid=WORD ws=IMM alu=PASS ax=DISP  ; PS <- the segment (RAM and the flop); the offset into SIGMA
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the offset in the new PS; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- RET imm16 (C2): V20 RET_IMM 00E4-00EA (Q, Q, SP -> IND SUSP MEMR, SP + 2 + imm, OPR -> PC F E
+; FLUSH). The stack read posted, the immediate popped once the read is on the bus (DL DH: the
+; frozen model's chained take, no take sync), F, SP + 2 + the immediate
+routine ret_imm op=C2 book="RET pop-value" diff=-1 why="OPEN: book error where the measured routine is shorter than the book (the qprobe shape below); silicon longer than the book (measured, the extra words OPEN): (qprobe round 12, Q40) RET imm16 is `. . . Y DPP2 . . F N .` (the qprobe tr-reti runs, 12 / 12): SP into the address register, SP + 2, a word, Y, the stack read (Y + 3), the immediate popped under the wait and released on D, SP + 2 + the immediate, Q21's flush tail; (WO49, build/overseer/miss339-rows2 ROWS2.md section 3, f5_wy_s2: RET 0 stepped across a five-clock fetch at 2 waits, 62 -> 124 of 124; corpus group F, 8 RET imm16 runs) OPEN, a word count read from the pins: the request word is the third word and the word with no act stands behind it (`. . Y . DPP2 . . F N .`: the read due five clocks after Y); at 0 and 1 wait the two placements give the same clocks"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    rl=x bi                                 ; (qprobe round 12, Q40; WO49, miss339-rows2 F) Y: the request word, the third word (the read posted four words later)
+    open                                    ; OPEN: (qprobe round 12, Q40) a word with no act; (WO49) behind Y, not in front of it
+    pop=dl                                  ; pop the immediate's low byte (released on D)
+    pop=dh                                  ; pop its high byte
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:SP (Y + 4)
+    f d1=TA s1=OPR alu=ADD ax=SIG ay=DISP rl=2 ; D P P2: F: the return address into tmpa; SIGMA = SP + 2 + the immediate; the immediate released
+    wr=SP wid=WORD ws=SIG alu=PASS ax=TA    ; SP <- SP + 2 + imm; the target into SIGMA
+    open                                    ; OPEN: (qprobe round 12, Q40) a word with no act
+    flush bi                                ; FLUSH: the stream from the return address (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+; ---- RETF (CB): V20 RETF_ 00F4-00F7 + RETF 0234-0237 (two stack reads, OPR -> CS, FLUSH E)
+routine retf op=CB book="RET far" diff=-1 why="OPEN: (qprobe round 8, Q21) RET far is `. . Y D . Y D . . F N .` (the qprobe fl-retf runs): SP into the address register, SP + 2, SP's write with Y (the offset's read due four clocks after it, posted three words later), two words with no act, the post, D (F: the offset into tmpa), SP and the segment's address with SP + 2, SP's write with the second Y two clocks after the first datum word, two words with no act, the post, D (F: PS <- the segment), the offset into SIGMA, a word with no act, F (the flush, bus-idle) three clocks after the second read's end, N, the dispatch (the target's fetch five clocks after the flush word: one tail for every transfer); book error of one in the book check's machine (its refill fetch on the flush's clock); before round 8: reads posted at S+5 and S+14, SUSP, FLUSH, E (F35-push-far-callf-retf-pE-w0) (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) at RAMEN 0 the offset's read ends on an access wait (fa), the offset taken on the word in front of the segment's post (the delay's last word: no word added); the place of that word is read from the pins (OPEN)"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- SP + 2; (qprobe round 8) Y: the request word (the offset's read due four clocks after it, posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the offset's read at SS:SP (Y + 3)
+    fa                                      ; (WO47) the access wait (RAMEN 1): the offset is taken three words on
+    rb=SP wid=WORD d1=ADDR s1=RB alu=INC2 ax=RB    ; SP into the address register (the segment's); SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- SP + 2; (qprobe round 8) Y: the second request word, two clocks after the first datum word
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    f d1=TA s1=OPR                          ; (WO47) F: the datum wait: the offset into tmpa, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the segment's read (Y + 3)
+    f wr=PS wid=WORD ws=OPR                 ; D: F: PS <- the segment (RAM and the flop)
+    alu=PASS ax=TA                          ; the offset into SIGMA
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the offset in the new PS; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- RETF imm16 (CA): V20 RETF_IMM 00E4-00ED + RETF; the immediate popped once the first read is
+; on the bus; the reservation from the first datum to the second read (the frozen model's
+; ret_far_fetch=after: the request the immediate's take raised waits for the second read)
+routine retf_imm op=CA book="RET far pop-value" diff=-1 why="OPEN: book error of one in the book check's machine (its refill fetch on the flush's clock), as RET far's; (R1L, the f5_wx_e / f5_wx_c ri windows, 48: RET far imm16 is `. . Y D . . Y D . . F N .` with the immediate popped under the first read's request and released on the second datum word: RET far's head (Y the third word, the offset's read on S + 6), the segment's read ten clocks after the offset's (one word more than RET far has between its reads), PS and the release (PP2) on its datum word, SP + 2 + the immediate, Q21's flush tail (the flush three clocks after the second read's end); the word counts are read from the pins (OPEN); before: OPEN: silicon longer than the book (F35-push-far-callf-retf2-pE-w0: the frozen model's reads issued at S+6 and S+16, the immediate taken at S+7 and S+8, a fetch at the second datum (S+19), the flush eight clocks after it, S+27); three book clocks with no act, the offset's read (S+5), SP + 2, the pops with SP and the next address, F with the reservation, five more, the segment's read (S+15), F: PS, SP + 2, + the immediate, SP with the target, SUSP (S+22: the fetch's end), four more, FLUSH, E"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- SP + 2; (R1L) Y: the request word, the third word as RET far's (the offset's read posted three words later)
+    pop=dl                                  ; pop the immediate's low byte (released on the second D)
+    pop=dh                                  ; pop its high byte
+    bus=MEMR seg=SS wid=WORD                ; post the offset's read at SS:SP (Y + 3)
+    fa                                      ; the access wait (RAMEN 1): the offset is taken four words on, in front of the next post (RET far's)
+    rb=SP wid=WORD d1=ADDR s1=RB alu=INC2 ax=RB    ; SP into the address register (the segment's); SP + 2
+    wr=SP wid=WORD ws=SIG                   ; SP <- SP + 2
+    rl=x bi                                 ; (R1L) Y: the second request word, three clocks after the first datum word (RET far: two; OPEN: the word count is read from the pins)
+    open                                    ; OPEN: (R1L) a word with no act (RET far's)
+    f d1=TA s1=OPR                          ; F: the datum wait: the offset into tmpa, in front of the next post
+    bus=MEMR seg=SS wid=WORD                ; post the segment's read (Y + 3)
+    f wr=PS wid=WORD ws=OPR rl=2            ; D P P2: F: PS <- the segment (RAM and the flop); the immediate released (no fetch starts between the two reads on silicon)
+    rb=SP wid=WORD alu=ADD ax=RB ay=DISP    ; SP + the immediate
+    wr=SP wid=WORD ws=SIG alu=PASS ax=TA    ; SP <- it; the offset into SIGMA
+    flush bi                                ; FLUSH: the stream from the offset in the new PS; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- CALL far (9A): V20 CALL_FAR_DIR 0068-006B + CALLF 022C-0232 (four Q pops, SUSP, PS pushed,
+; PC pushed, PS and PC loaded, FLUSH E). The offset popped as a displacement (no take sync, the
+; model's chained take), the segment as an immediate (the take sync armed), the reservation for
+; the pushes from its last pop
+routine call_far op=9A book="CALL far-proc" diff=-2 why="OPEN: (qprobe round 8, Q21) CALL far is `. . . . PP . Q . PP . Y D . Y D . . F N .` with Q on the seventh word (WO45, the wstore3 set f5_wu_k_r1 cf: without it a five-held continuation started on S + 7 behind the fetch the offset's release started, the strict segment word waited it out and both pushes came 2 clocks late, 3 of 8 windows; before: built without Q, the work order: the far forms' Q not built; the qprobe fl-callf runs at W = 0): the offset popped on the fourth and fifth words and released on the fifth, two words with no act, the segment popped on the eighth and ninth and released on the ninth, SP - 2, SP and the address with PS and Y (the first push due four clocks after it, posted three words later), two words with no act, the post, D (F: the first push's end) with SP - 2, SP and the address with the return offset, the second Y two clocks after the first datum word, two words with no act, the post, D (F: its end), PS and the target, a word with no act, F (the flush, bus-idle) three clocks after the second write's end, N, the dispatch (the target's fetch five clocks after the flush word: one tail for every transfer); book error of two in the book check's machine (its refill fetch on the flush's clock); before round 8: pushes posted at S+13 and S+22, SUSP, FLUSH, E (F35-push-far-callf-pE-w0) (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, word counts read from the pins: the first push posted one word later (p1 / p0: 1 word), the second two words later (p1 / p0 with one word under it: 2 words; the late post behind the request word's wait for the EU's own write); why silicon has the words is not known"
+    open call=w2                            ; OPEN: (qprobe round 8) a word with no act (3 clocks: the call and the shared delay's 2)
+    pop=dl                                  ; pop the offset's low byte
+    pop=dh rl=2                             ; pop its high byte; (qprobe round 8) PP: both offset bytes released
+    open                                    ; OPEN: (qprobe round 8) a word with no act (the sixth)
+    rl=x bi                                 ; (WO45) Q: the seventh word, a word the bus unit sees as a request (qprobe Q21: in the far forms the word two after the offset's release counts as a request for Q8's rule, REQ_PRI: no five-held continuation behind it); the memory request word's code (rl=x bi: REQ_PRI's rqx, and on a fetch's last clock no back-to-back fetch behind it), no cycle posted
+    pop=il                                  ; pop the segment's low byte
+    pop=ih rl=2 strict                      ; pop its high byte; (qprobe round 8) PP: both segment bytes released; (qprobe round 20, spec 16 A1 / Q89) I: the segment word strict (waits also on the clock a chained fetch starts)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA rl=x bi   ; SP <- SP - 2; the address register; PS into the write datum; (qprobe round 8) Y: the first request word
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; post the first push (PS) at SS:SP (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; D: F: the push's end; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return offset into the write datum
+    rl=x bi                                 ; (qprobe round 8) Y: the second request word, two clocks after the first datum word
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; post the second push (PC) (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    open                                    ; OPEN: (WO47) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the second push posted here with RAMEN 0 (two words later, behind the request word's wait)
+    f                                       ; D: F: the push's end
+    wr=PS wid=WORD ws=IMM alu=PASS ax=DISP  ; PS <- the segment (RAM and the flop); the offset into SIGMA
+    open                                    ; OPEN: (qprobe round 8) a word with no act
+    flush bi                                ; FLUSH: the stream from the offset in the new PS; (qprobe rule 5) waits while a fetch's pin cycle runs
+    e ro                                    ; E: the target's opcode, once delivered; ro: released
+
+; ---- BR r16 (FF /4 register): V20 FE/FF 01C4 (M -> PC E FLUSH)
+routine br_reg op=FF mod=reg reg=4 book="BR regptr16" diff=-1 why="OPEN: (qprobe round 14, spec 10 B) JMP r16 is `P . B . B . . F N .` (the qprobe fl-jr / tj-jr runs: the second bus-idle word replaces spec 9's stall);  book error where the measured routine is shorter than the book (the qprobe shape below); silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) JMP r16 is `P . B . . . . F N .` (the qprobe tr-jmpr runs, 36 / 36 clean): the bus-idle word third, four words, Q21's flush tail; exempt from the three-bytes rule (FF: uasm NO_M3)"
+    ra=RM wid=WORD alu=PASS ax=RA           ; the register: the target into SIGMA (the ModR/M byte released by the loader: P)
+    open                                    ; OPEN: a word with no act
+    bi                                      ; B: the bus-idle third word
+    open                                    ; OPEN: a word with no act
+    bi                                      ; (qprobe round 14) B: the second bus-idle word (the fifth)
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+; ---- CALL r16 (FF /2 register): V20 FE/FF 01BC-01BF (PC, SP - 2, M -> PC FLUSH, MEMW SS E)
+routine call_reg op=FF mod=reg reg=2 book="CALL regptr16" diff=1 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) CALL r16 is `P . B . . . . Y D . . F N .` (the qprobe tr-callr runs, 36 / 36 clean): JMP r16's head, Y with the push (three words later), D, Q21's flush tail; exempt from the three-bytes rule (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, a word count read from the pins: the push posted two words later (a mode post p1 / p0 with one word under it: 2 words); why silicon has the words is not known"
+    ra=RM wid=WORD d1=TA s1=RA              ; the register (the target) into tmpa (the ModR/M byte released by the loader: P)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC bi ; (qprobe round 13, Q44) B: the bus-idle third word; SP <- SP - 2; the address; the return address into the write datum
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    bi                                      ; (qprobe round 14, spec 10 B) B: CALL r16's second bus-idle word (`P . B . . B . Y D . . F N .`)
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    rl=x bi                                 ; (qprobe round 13, Q44) Y: the request word (the push posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; post the push at SS:SP (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    open                                    ; OPEN: (WO47) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f alu=PASS ax=TA                        ; D: F: the push's end; the target into SIGMA
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+; ---- BR [m] (FF /4 memory): V20 FE/FF 01C4 with the operand's pre-read (M -> PC E FLUSH)
+routine br_mem_d op=FF ml=1 mod=m00 rm=6 reg=4 why="OPEN: (qprobe round 16, Q65: the shape `P . B Y . PP2 D ...`, the QPr16a jm / cm runs, 48 / 48 each; replaces round 12's `P PP2 B Y D ...`) silicon longer than the book (measured, the extra words OPEN): (qprobe round 12-13, Q40 / Q44; the direct address popped by the routine itself: no EA head, mod=m00 rm=6 of FF, already a whole opcode) JMP [d16] is `P PP2 B Y D . . F N .` (the qprobe tr-jmpm runs): the displacement popped and released on the second word, bus-idle, Y, the pointer's read, Q21's flush tail"
+    pop=dl                                  ; pop the direct address's low byte (the ModR/M byte released by the loader: P)
+    pop=dh                                  ; pop its high byte (released two words after Y: (qprobe round 16, Q65))
+    ea=DISP bi                              ; the address register <- the direct address; B: bus-idle
+    rl=x bi                                 ; Y: the request word (the read posted three words later)
+    open                                    ; OPEN: a word with no act
+    rl=2                                    ; (qprobe round 16, Q65) P P2: the direct address released (`P . B Y . PP2 D`)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f alu=PASS ax=OPR                       ; D: F: the pointer (the target) into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine br_mem op=FF ml=1 mod=mem reg=4 ea=bare paths=d8,d16 book="BR memptr16" diff=d8:-2,d16:-2 why="(qprobe round 22: the modes without a displacement are br_mem_m0) OPEN: book error where the measured routine is shorter than the book (the qprobe shape below), silicon longer than the book on its other paths; the base / index modes (not probed: the direct form is br_mem_d's): JMP [d16]'s routine behind the bare heads"
+    ea=BI ra=BASE rb=INDEX bi               ; the EA: base + index + displacement; B
+    rl=x bi                                 ; Y: the request word
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f alu=PASS ax=OPR                       ; D: F: the pointer (the target) into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine br_mem_m0 op=FF ml=1 mod=m00 rm=0-5,7 reg=4 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 22, spec 18 A3, Q104) JMP near [BW] is `P . B Y D . . F N .` at both alignments with the boundary's three-byte test counting a fetch's last-clock bytes (the qprobe QPr21f-t-jmpmbw and QPr12a-tr-jmpm runs; spec 17 C's first item); the other modes without a displacement by analogy; the displacement modes keep br_mem"
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index (the ModR/M byte released by the loader: P)
+    open                                    ; OPEN: (qprobe round 22, spec 18 A3, Q104) a word with no act
+    bi                                      ; (qprobe round 22, spec 18 A3, Q104) B: the bus-idle third word
+    rl=x bi                                 ; Y: the request word (the fourth)
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f alu=PASS ax=OPR                       ; D: F: the pointer (the target) into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+; ---- CALL [m] (FF /2 memory): V20 FE/FF 01BC-01BF with the operand's pre-read
+routine call_mem_d op=FF ml=1 mod=m00 rm=6 reg=2 why="OPEN: (qprobe round 16, Q65: the shape `P . B Y . PP2 D ...`, the QPr16a jm / cm runs, 48 / 48 each; replaces round 12's `P PP2 B Y D ...`) silicon longer than the book (measured, the extra words OPEN): (qprobe round 12-13, Q40 / Q44; the direct address popped by the routine itself: no EA head, mod=m00 rm=6 of FF, already a whole opcode) CALL [d16] is `P PP2 B Y D . . . Z D . . F N .` (the qprobe tr-callm runs): JMP [d16]'s head, the push four words after the datum, Q21's flush tail (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, a word count read from the pins: the push posted two words later (a mode post p1 / p0 with one word under it: 2 words); why silicon has the words is not known; the other CALL memptr16 modes are not marked"
+    pop=dl                                  ; pop the direct address's low byte (the ModR/M byte released by the loader: P)
+    pop=dh                                  ; pop its high byte (released two words after Y: (qprobe round 16, Q65))
+    ea=DISP bi                              ; the address register <- the direct address; B: bus-idle
+    rl=x bi                                 ; Y: the request word (the read posted three words later)
+    open                                    ; OPEN: a word with no act
+    rl=2                                    ; (qprobe round 16, Q65) P P2: the direct address released (`P . B Y . PP2 D`)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the pointer (the target) into tmpa
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return address into the write datum
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; Z: post the push at SS:SP ; (WO47) p1: posted here with RAMEN 1
+    open                                    ; OPEN: (WO47) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f alu=PASS ax=TA                        ; D: F: the push's end; the target into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine call_mem op=FF ml=1 mod=mem reg=2 ea=bare paths=d8,d16 book="CALL memptr16" diff=d8:-1,d16:-1 why="(qprobe round 22: the modes without a displacement are call_mem_m0) OPEN: book error where the measured routine is shorter than the book (the qprobe shape below), silicon longer than the book on its other paths; the base / index modes (not probed: the direct form is call_mem_d's): CALL [d16]'s routine behind the bare heads"
+    ea=BI ra=BASE rb=INDEX bi               ; the EA: base + index + displacement; B
+    rl=x bi                                 ; Y: the request word
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the pointer (the target) into tmpa
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return address into the write datum
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push at SS:SP
+    f alu=PASS ax=TA                        ; D: F: the push's end; the target into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine call_mem_m0 op=FF ml=1 mod=m00 rm=0-5,7 reg=2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 22, spec 18 A3, Q104) CALL near [BW] is `P . B Y D . . . Z D . . F N .` at both alignments with the boundary's three-byte test counting a fetch's last-clock bytes (the qprobe QPr21f-t-callmbw and QPr12a-tr-callm runs; spec 17 C's first item); the other modes without a displacement by analogy; the displacement modes keep call_mem"
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index (the ModR/M byte released by the loader: P)
+    open                                    ; OPEN: (qprobe round 22, spec 18 A3, Q104) a word with no act
+    bi                                      ; (qprobe round 22, spec 18 A3, Q104) B: the bus-idle third word
+    rl=x bi                                 ; Y: the request word (the fourth)
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the pointer's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the pointer (the target) into tmpa
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return address into the write datum
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push at SS:SP
+    f alu=PASS ax=TA                        ; D: F: the push's end; the target into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the target (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+; ---- BR far [m] (FF /5 memory): V20 FE/FF 01C8-01CB (OPR -> tmpb, INC2, SUSP MEMR, OPR -> CS, FLUSH E)
+routine br_far_mem_d op=FF ml=1 mod=m00 rm=6 reg=5 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) JMP far [d16] is `P . B . Y PP2 D . U D . . F N .` (the qprobe jfm runs, 12 / 12): the direct address popped and released by the routine itself (no EA head: a mod 00 rm 6 cell of FF, already a whole opcode); the offset's read, the segment's (U), Q21's flush tail OPEN (WO50): the third word (pop=dh bi, the bus-idle word that pops and releases nothing) executes on a fetch's last clock when the queue's request line is down and waits a clock when it is up (v35_bus `kpp`; measured: f5_wz_n / f5_wz_o 76 windows, 28 pass, 48 hold; f5_wy_m, f5_wx_c); why this word differs from every other bus-idle word is not known"
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act (the ModR/M byte released by the loader: P)
+    pop=dl                                  ; pop the direct address's low byte
+    pop=dh bi                               ; pop its high byte; (qprobe round 13, Q44) B: bus-idle (the third word); (WO50) OPEN: passes a fetch's last clock with the request line down (v35_bus kpp)
+    ea=DISP                                 ; the address register <- the direct address
+    rl=x bi                                 ; (qprobe round 13, Q44) Y: the request word (the offset's read posted three words later)
+    rl=2                                    ; (qprobe round 13, Q44) P P2: the direct address released
+    alu=INC2 ax=ADDR                        ; the address + 2 (the segment's)
+    bus=MEMR wid=WORD                       ; post the offset's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the offset into tmpa
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: (qprobe round 13, Q44) U's word
+    bus=MEMR wid=WORD                       ; U: post the segment's read
+    f wr=PS wid=WORD ws=OPR alu=PASS ax=TA  ; D: F: PS <- the segment; the offset into SIGMA
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the offset in the new PS (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine call_far_mem_d op=FF ml=1 mod=m00 rm=6 reg=3 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) CALL far [d16] is `P . B . Y PP2 D . U D . . . Z D . . . Z D . . F N .` (the qprobe cfm runs, 12 / 12): the direct address popped and released by the routine itself (no EA head: a mod 00 rm 6 cell of FF, already a whole opcode); JMP far [d16]'s reads, the pushes of PS and PC (Z four words after each datum), Q21's flush tail OPEN (WO50): the third word (pop=dh bi, the bus-idle word that pops and releases nothing) executes on a fetch's last clock when the queue's request line is down and waits a clock when it is up (v35_bus `kpp`; measured: f5_wz_n / f5_wz_o 76 windows, 28 pass, 48 hold; f5_wy_m, f5_wx_c); why this word differs from every other bus-idle word is not known"
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act (the ModR/M byte released by the loader: P)
+    pop=dl                                  ; pop the direct address's low byte
+    pop=dh bi                               ; pop its high byte; (qprobe round 13, Q44) B: bus-idle (the third word); (WO50) OPEN: passes a fetch's last clock with the request line down (v35_bus kpp)
+    ea=DISP                                 ; the address register <- the direct address
+    rl=x bi                                 ; (qprobe round 13, Q44) Y: the request word (the offset's read posted three words later)
+    rl=2                                    ; (qprobe round 13, Q44) P P2: the direct address released
+    alu=INC2 ax=ADDR                        ; the address + 2 (the segment's)
+    bus=MEMR wid=WORD                       ; post the offset's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the offset into tmpa
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: (qprobe round 13, Q44) U's word
+    bus=MEMR wid=WORD                       ; U: post the segment's read
+    f d1=TC s1=OPR                          ; D: F: the segment into tmpc
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA   ; SP <- SP - 2; the address; PS into the write datum
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push of PS
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; D: F: the push's end; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return offset into the write datum
+    open call=w2                            ; OPEN: (qprobe round 13, Q44) three words with no act (the call and the shared delay's 2); (qprobe round 18, build check item 6) the second push's post five words after its D as the first's (`Z D . . . Z D`: the writes 9 clocks apart at W = 0; one word fewer put the PC push a clock early)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push of PC
+    f                                       ; D: F: the push's end
+    wr=PS wid=WORD ws=TC alu=PASS ax=TA     ; PS <- the segment; the offset into SIGMA
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    flush bi                                ; FLUSH: the stream from the offset in the new PS (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine br_far_mem op=FF ml=1 mod=mem reg=5 ea=bare paths=m00 book="BR memptr32" diff=m00:-1 why="OPEN: book error of one where the measured routine is shorter; silicon longer than the book (measured, the extra words OPEN): (qprobe round 21, spec 17 B, Q98) JMP far [BW] is `P . B Y D . U D . . F N .` (the qprobe jfmb runs, QPr21f / r20b: the model's 10 / 12, W = 1 and 2 all): JMP far [d16]'s routine without the displacement's pops and release (`P . B . Y PP2 D . U D . . F N .`): the add (the ModR/M byte released by the loader: P), a word, B, Y, the offset's read (Y + 3), F, the segment's address, U's word, U: the segment's read, F with PS, two words, FLUSH (bus-idle), E; the other registers without a displacement by analogy"
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index into the address register (the ModR/M byte released by the loader: P)
+    open                                    ; OPEN: (qprobe round 21) a word with no act
+    bi                                      ; (qprobe round 21) B: bus-idle (the third word)
+    rl=x bi                                 ; (qprobe round 21) Y: the request word (the offset's read posted three words later)
+    alu=INC2 ax=ADDR                        ; the address + 2 (the segment's)
+    open                                    ; OPEN: a word with no act
+    bus=MEMR wid=WORD                       ; post the offset's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the offset into tmpa
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: U's word
+    bus=MEMR wid=WORD                       ; U: post the segment's read
+    f wr=PS wid=WORD ws=OPR alu=PASS ax=TA  ; D: F: PS <- the segment; the offset into SIGMA
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    flush bi                                ; FLUSH: the stream from the offset in the new PS (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine br_far_mem_d8 op=FF ml=1 mod=m01 reg=5 why="(qprobe round 21: the displacement modes as cells of their own, the round-8 path kept: the pop, then the routine) OPEN: silicon longer than the book (F37-push-farm-brfm-n0-pE-w0: the frozen model's reads issued at S+8 and S+15, the flush eight clocks after the second datum, S+26; the fetch requests held from S+16); the add with the reservation, two book clocks with no act, the offset's read (S+7), F with the next address's add, the address, one more, the segment's read (S+14), F: PS with the target and SUSP, seven more, FLUSH, E"
+    pop=dl rl=1                             ; pop the displacement byte (as the bare head: released by its pop)
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index + displacement; the reservation
+    open call=w1                            ; OPEN: a book clock with no act (BR memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the offset's read (S+7)
+    f d1=TA s1=OPR alu=INC2 ax=ADDR         ; F: the offset into tmpa; the address + 2; the reservation
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: a book clock with no act (BR memptr32)
+    bus=MEMR wid=WORD                       ; post the segment's read (S+14)
+    f susp wr=PS wid=WORD ws=OPR alu=PASS ax=TA  ; F: PS <- the segment; the offset into SIGMA; SUSP
+    open call=w6                            ; OPEN: 7 clocks: a book clock with no act (BR memptr32) (the call and the shared delay's 6)
+    flush                                   ; FLUSH: the stream from the offset in the new PS
+    e ro                                    ; E: the target's opcode, once the refill's run has ended
+
+routine br_far_mem_d16 op=FF ml=1 mod=m10 reg=5 why="(qprobe round 21: the displacement modes as cells of their own, the round-8 path kept: the pops, then the routine) OPEN: silicon longer than the book (F37-push-farm-brfm-n0-pE-w0: the frozen model's reads issued at S+8 and S+15, the flush eight clocks after the second datum, S+26; the fetch requests held from S+16); the add with the reservation, two book clocks with no act, the offset's read (S+7), F with the next address's add, the address, one more, the segment's read (S+14), F: PS with the target and SUSP, seven more, FLUSH, E"
+    pop=dl rl=1                             ; pop the displacement's low byte (as the bare head: released by its pop)
+    pop=dh rl=1                             ; pop its high byte
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index + displacement; the reservation
+    open call=w1                            ; OPEN: a book clock with no act (BR memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the offset's read (S+7)
+    f d1=TA s1=OPR alu=INC2 ax=ADDR         ; F: the offset into tmpa; the address + 2; the reservation
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: a book clock with no act (BR memptr32)
+    bus=MEMR wid=WORD                       ; post the segment's read (S+14)
+    f susp wr=PS wid=WORD ws=OPR alu=PASS ax=TA  ; F: PS <- the segment; the offset into SIGMA; SUSP
+    open call=w6                            ; OPEN: 7 clocks: a book clock with no act (BR memptr32) (the call and the shared delay's 6)
+    flush                                   ; FLUSH: the stream from the offset in the new PS
+    e ro                                    ; E: the target's opcode, once the refill's run has ended
+
+; ---- CALL far [m] (FF /3 memory): V20 FE/FF 01C0-01C3 + CALLF
+routine call_far_mem op=FF ml=1 mod=mem reg=3 ea=bare paths=m00 book="CALL memptr32" diff=m00:8 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 21, spec 17 B, Q98) CALL far [BW] is `P . B Y D . U D . . . Z D . . . Z D . . F N .` (the qprobe cfmb runs, QPr21f / r20b: the model's 10 / 12, W = 1 and 2 all): CALL far [d16]'s routine without the displacement's pops and release: the add (P), a word, B, Y, the offset's read (Y + 3), F, the segment's address, U's word, U: the segment's read, F, the two pushes five words apart, F, PS with the target, a word, FLUSH (bus-idle), E; the other registers without a displacement by analogy"
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index into the address register (the ModR/M byte released by the loader: P)
+    open                                    ; OPEN: (qprobe round 21) a word with no act
+    bi                                      ; (qprobe round 21) B: bus-idle (the third word)
+    rl=x bi                                 ; (qprobe round 21) Y: the request word (the offset's read posted three words later)
+    alu=INC2 ax=ADDR                        ; the address + 2 (the segment's)
+    open                                    ; OPEN: a word with no act
+    bus=MEMR wid=WORD                       ; post the offset's read (Y + 3)
+    f d1=TA s1=OPR                          ; D: F: the offset into tmpa
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: U's word
+    bus=MEMR wid=WORD                       ; U: post the segment's read
+    f d1=TC s1=OPR                          ; D: F: the segment into tmpc
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA   ; SP <- SP - 2; the address; PS into the write datum
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push of PS
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; D: F: the push's end; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return offset into the write datum
+    open call=w2                            ; OPEN: three words with no act (the call and the shared delay's 2): the second push's post five words after its D as the first's
+    bus=MEMW seg=SS wid=WORD                ; Z: post the push of PC
+    f                                       ; D: F: the push's end
+    wr=PS wid=WORD ws=TC alu=PASS ax=TA     ; PS <- the segment; the offset into SIGMA
+    open                                    ; OPEN: a word with no act
+    flush bi                                ; FLUSH: the stream from the offset in the new PS (bus-idle)
+    e ro                                    ; E: the target's opcode, once delivered
+
+routine call_far_mem_d8 op=FF ml=1 mod=m01 reg=3 why="(qprobe round 21: the displacement modes as cells of their own, the round-8 path kept: the pop, then the routine) OPEN: silicon longer than the book (F37-push-farm-callfm-n0-pE-w0: the frozen model's reads issued at S+8 and S+15, PS pushed at S+24 and PC at S+33, the flush eight clocks after the second write's end, S+44); the add with the reservation, two book clocks with no act, the offset's read (S+7), F with the next address's add, the address, one more, the segment's read (S+14), F into tmpc with SUSP, SP - 2, SP and the address with PS, two more, the first push (S+23), F with SP - 2, SP and the address with PC, three more, the second push (S+32), F, PS and the target, six more, FLUSH, E"
+    pop=dl rl=1                             ; pop the displacement byte (as the bare head: released by its pop)
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index + displacement; the reservation
+    open call=w1                            ; OPEN: a book clock with no act (CALL memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the offset's read (S+7)
+    f d1=TA s1=OPR alu=INC2 ax=ADDR         ; F: the offset into tmpa; the address + 2; the reservation
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: a book clock with no act (CALL memptr32)
+    bus=MEMR wid=WORD                       ; post the segment's read (S+14)
+    f d1=TC s1=OPR susp                     ; F: the segment into tmpc; SUSP; the reservation (the pushes)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA   ; SP <- SP - 2; the address; PS into the write datum
+    open call=w1                            ; OPEN: a book clock with no act (CALL memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the first push (PS) (S+23)
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; F: the push's end; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return offset into the write datum
+    open call=w2                            ; OPEN: 3 clocks: a book clock with no act (CALL memptr32) (the call and the shared delay's 2)
+    bus=MEMW seg=SS wid=WORD                ; post the second push (PC) (S+32)
+    f                                       ; F: the push's end (S+36)
+    wr=PS wid=WORD ws=TC alu=PASS ax=TA     ; PS <- the segment; the offset into SIGMA
+    open call=w5                            ; OPEN: 6 clocks: a book clock with no act (CALL memptr32) (the call and the shared delay's 5)
+    flush                                   ; FLUSH: the stream from the offset in the new PS
+    e ro                                    ; E: the target's opcode, once the refill's run has ended
+
+routine call_far_mem_d16 op=FF ml=1 mod=m10 reg=3 why="(qprobe round 21: the displacement modes as cells of their own, the round-8 path kept: the pops, then the routine) OPEN: silicon longer than the book (F37-push-farm-callfm-n0-pE-w0: the frozen model's reads issued at S+8 and S+15, PS pushed at S+24 and PC at S+33, the flush eight clocks after the second write's end, S+44); the add with the reservation, two book clocks with no act, the offset's read (S+7), F with the next address's add, the address, one more, the segment's read (S+14), F into tmpc with SUSP, SP - 2, SP and the address with PS, two more, the first push (S+23), F with SP - 2, SP and the address with PC, three more, the second push (S+32), F, PS and the target, six more, FLUSH, E"
+    pop=dl rl=1                             ; pop the displacement's low byte (as the bare head: released by its pop)
+    pop=dh rl=1                             ; pop its high byte
+    ea=BI ra=BASE rb=INDEX                  ; the EA: base + index + displacement; the reservation
+    open call=w1                            ; OPEN: a book clock with no act (CALL memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMR wid=WORD                       ; post the offset's read (S+7)
+    f d1=TA s1=OPR alu=INC2 ax=ADDR         ; F: the offset into tmpa; the address + 2; the reservation
+    d1=ADDR s1=SIG                          ; the segment's address
+    open                                    ; OPEN: a book clock with no act (CALL memptr32)
+    bus=MEMR wid=WORD                       ; post the segment's read (S+14)
+    f d1=TC s1=OPR susp                     ; F: the segment into tmpc; SUSP; the reservation (the pushes)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA   ; SP <- SP - 2; the address; PS into the write datum
+    open call=w1                            ; OPEN: a book clock with no act (CALL memptr32) (2 clocks: the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the first push (PS) (S+23)
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; F: the push's end; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PC   ; SP <- SP - 2; the address; the return offset into the write datum
+    open call=w2                            ; OPEN: 3 clocks: a book clock with no act (CALL memptr32) (the call and the shared delay's 2)
+    bus=MEMW seg=SS wid=WORD                ; post the second push (PC) (S+32)
+    f                                       ; F: the push's end (S+36)
+    wr=PS wid=WORD ws=TC alu=PASS ax=TA     ; PS <- the segment; the offset into SIGMA
+    open call=w5                            ; OPEN: 6 clocks: a book clock with no act (CALL memptr32) (the call and the shared delay's 5)
+    flush                                   ; FLUSH: the stream from the offset in the new PS
+    e ro                                    ; E: the target's opcode, once the refill's run has ended
+
+; ---- BRK 3 (CC) / BRK imm8 (CD) / BRKV (CE): V20 INT3 0104, INT_N 0108, INTO 010C + INT 01EC-01FC
+; (the vector's two reads from segment 0, PSW pushed with IE and BRK cleared (CITF), PS and PC
+; pushed, PS and PC loaded, FLUSH E). The type byte popped as a port number (no take sync: the
+; frozen model's chained take); BRKV's V test (the format's condition, 70's)
+routine brk_imm op=CD book="BRK imm8" diff=1 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) BRK imm8 is `. . . BP . B . . Y` then INT 3's sequence from its first request (the qprobe tr-brk runs): the type byte taken on the fourth word (bus idle), a second bus-idle word two later"
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    pop=port bi                             ; (qprobe round 13, Q44) B P: pop the type byte (into IL) and release it; bus-idle (the fourth word)
+    d1=ADDR s1=VEC d2=TC s2=PC              ; the vector's address (4n); the return offset into tmpc (pushed last)
+    bi                                      ; (qprobe round 13, Q44) B: the second bus-idle word
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    open jmp=brk_y                          ; OPEN: (qprobe round 13, Q44) a word with no act; INT 3's request word
+routine brkv op=CE book="BRKV" xc=t diff=2 why="OPEN: silicon longer than the book: (R1L, f5_wv_d bv 18 windows and f5_wx_a 60 windows: taken and not taken behind full and emptied queues, 0 to 2 waits) BRKV is BRK 3's first three words (a word, the vector's address, the bus-idle third word), then the V test on the fourth word: not taken `. . B . N .` (three clocks more than a test on the first word; the book's 3 is not met: 6), taken BRK 3's body from its fourth word, every cycle one clock after BRK 3's (the test word behind the first bus-idle word: at j0 alignment 0 the bus-idle word waits out the fetch started on S and the test word follows it); why the test stands on the fourth word is not known (the V20's INTO tests on its first, 010C); before (WO45, superseded: the test first, the taken jump into BRK 3's first word; 7 of 8 and 0 of 8 not taken): the wstore3 set f5_wu_k_r1 bv, 8 of 8 windows at four leads and both alignments) taken, the V test's word and then BRK 3's routine from its first word: every cycle of the break one clock after BRK 3's counted from the opcode's first word (vector read, PSW push, segment read, the two pushes). The mechanism is the taken conditional jump's row change: the V20's INTO is 010C (CONST 4 -> tmpbL; JMP O -> 010F) then 010F (FARJMP INT), INT3 is 0104 (CONST 3 -> tmpbL; SUSP) then 0105 (FARJMP INT): the same two words, and INTO's path has one taken jump more (a bubble clock each, the V20 ucore's S_ROW_CHG; docs/v35s-mechanisms/v30-opcodes.md INTO / INT3, v30-structure.md section 7); before: the test word jumped into BRK 3's second word, BRK 3's length, one clock short; the book's single BRKV figure (50, BRK 3's) does not separate the paths"
+    open                                    ; OPEN: (R1L) a word with no act (BRK 3's first word)
+    d1=ADDR s1=VEC d2=TC s2=PC              ; the vector's address (4n: 16); the return offset into tmpc (BRK 3's second word)
+    bi                                      ; (R1L) B: the bus-idle third word (BRK 3's)
+    jc=XC:brk_w4                            ; (R1L) the V test on the fourth word (taken: the break to vector 4, BRK 3's body from its fourth word: one word more than BRK 3)
+    e                                       ; E (V clear)
+routine brk3 op=CC book="BRK 3" diff=1 why="(r24, work order 20 C: model_m INT3 has no lead, LEAD_CC 0; romcheck 'lead model 1 ROM 3'; 22 corpus rows) no lead; was: OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) INT 3 is `. . B . B . . Y . . . . . . . DZ D . . U . . . . . DZ D . . . Z D . . F N .` (the qprobe int3 runs, 37 / 42; first vector read 12 clocks after the boundary behind the long shift): bus-idle words third and fifth; the vector offset's read, the PSW's push on its datum's word, the segment's read (U), the pushes of PS and PC, Q21's flush tail; (qprobe round 8, Q22) lead 3 (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, word counts read from the pins (BRK 3's body, also BRK imm8's and BRKV's): the PSW's push posted one word later (p1 / p0: 1 word), PS's push one word later (1 word), PC's push two words later (p1, a word under it, p0: 2 words; (round 4) a p1 word still waits for the request slot with RAMEN 0, silicon's third push max(W + 8, L + 5) behind the second); why silicon has the words is not known"
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+brk_b1: d1=ADDR s1=VEC d2=TC s2=PC          ; the vector's address (4n); the return offset into tmpc (pushed last)
+    bi                                      ; (qprobe round 13, Q44) B: the bus-idle third word
+brk_w4: open                                ; OPEN: (qprobe round 13, Q44) a word with no act; (R1L) BRKV's taken test enters here
+    bi                                      ; (qprobe round 13, Q44) B: the bus-idle fifth word
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+brk_y: rl=x bi                              ; (qprobe round 13, Q44) Y: the request word (the offset's read posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    bus=MEMR seg=ZERO wid=WORD              ; post the offset's read at 0:4n (Y + 3)
+    alu=INC2 ax=ADDR                        ; the vector's address + 2
+    d1=TB s1=SIG                            ; the segment's address into tmpb
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; SP - 2
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    f d1=TA s1=OPR                          ; D: F: the offset into tmpa (Z on this word: the push requested)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PSW bus=MEMW seg=SS p1; SP <- SP - 2; the address; the PSW into the write datum; post its push ; (WO47) p1: posted here with RAMEN 1
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f alu=CITF wf                           ; D: F: the push's end; IE and BRK cleared (CITF)
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    d1=ADDR s1=TB                           ; U's word: the segment's address
+    bus=MEMR seg=ZERO wid=WORD              ; U: post the segment's read at 0:4n + 2
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; SP - 2
+    open call=w2                            ; OPEN: (qprobe round 13, Q44) three words with no act (the call and the shared delay's 2)
+    f d1=TB s1=OPR                          ; D: F: the segment into tmpb (Z on this word)
+    ra=PS wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=RA bus=MEMW seg=SS p1; SP <- SP - 2; the address; PS into the write datum; post its push ; (WO47) p1: posted here with RAMEN 1
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: the push posted here with RAMEN 0
+    f rb=SP wid=WORD alu=DEC2 ax=RB         ; D: F: the push's end; SP - 2
+    open call=w2                            ; OPEN: (qprobe round 13, Q44) three words with no act (the call and the shared delay's 2)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TC   ; Z's word: SP <- SP - 2; the address; tmpc into the write datum (the return offset; an interrupt's: the interrupted instruction's start)
+    bus=MEMW seg=SS wid=WORD p1             ; Z: post PC's push ; (WO47, round 4) p1: posted here with RAMEN 1
+    open                                    ; OPEN: (WO47, round 4) a word under the push (with RAMEN 1 it runs inside the write, in front of F's wait)
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47, round 4) p0: PC's push posted here with RAMEN 0 (two words later, behind the slot's wait on the word before)
+    f                                       ; D: F: the push's end
+    wr=PS wid=WORD ws=TB alu=PASS ax=TA     ; PS <- the vector's segment; the offset into SIGMA
+    open                                    ; OPEN: (qprobe round 13, Q44) a word with no act
+    flush bi                                ; FLUSH: the stream from the vector (bus-idle)
+    e ro                                    ; E: the handler's opcode, once delivered
+
+; ---- RETI (CF): V20 IRET_ 0110 + IRET 01E4-01EA (three stack reads: PC, PS, the PSW; FLUSH)
+routine reti op=CF book="RETI" diff=1 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 13, Q44) RETI is `. . Y D . . . U D . . . U D . . . . . . . . F N .` (the qprobe reti runs, 12 / 12): three stack reads nine clocks apart (Y, then U twice), eight words, Q21's flush tail; the PSW restored whole (RB and MD: the bank switches) (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, a word count read from the pins: PC's read posted one word later (a mode post p1 / p0: 1 word; silicon's first read one clock later); the first two reads end on an access wait (fa), each datum taken on the word in front of the next post (U's word with no act: no word added); the PSW's read keeps its F"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- SP + 2; (qprobe round 13, Q44) Y: the request word (PC's read posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 13, Q44) two words with no act (the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD p1             ; post PC's read (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    bus=MEMR seg=SS wid=WORD p0             ; (WO47) p0: PC's read posted here with RAMEN 0 (silicon: the first read one clock later); with RAMEN 1 a word under the read
+    fa                                      ; (WO47) the access wait (RAMEN 1): the datum is taken three words on
+    rb=SP wid=WORD d1=ADDR s1=RB            ; PS's address
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG                   ; SP <- SP + 2
+    f d1=TA s1=OPR                          ; (WO47) F: the datum wait, on the word that takes the datum, in front of the next post (was U's word with no act)
+    bus=MEMR seg=SS wid=WORD                ; U: post PS's read
+    fa                                      ; (WO47) the access wait (RAMEN 1): the datum is taken three words on
+    rb=SP wid=WORD d1=ADDR s1=RB            ; the PSW's address
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG                   ; (WO39) SP <- SP + 2 in the old bank (F1: silicon's bank 7 SP, f1_psw), before the PSW's load; was on D
+    f d1=TC s1=OPR                          ; (WO47) F: the datum wait, on the word that takes the datum, in front of the next post (was U's word with no act)
+    bus=MEMR seg=SS wid=WORD                ; U: post the PSW's read
+    f wr=PSWA ws=OPR                        ; D: F: (WO39) the PSW <- the datum, all 16 bits: RB and MD restored (F1; the bank switches), IE at the PSW word's read as POP PSW's (silicon: passage.py f5_pe_reti*, the rise 2 clocks earlier than on a word of its own)
+    open                                    ; OPEN: (WO39) the word the PSW load stood on (tmpb into the PSW): the routine's length kept
+    wr=PS wid=WORD ws=TC alu=PASS ax=TA     ; PS <- the segment in the new bank (F1: f1_psw); the offset into SIGMA
+    rb=DS0 wr=DS0 wid=WORD ws=RB            ; (F1) DS0's flop from the new bank's slot
+    rb=SS wr=SS wid=WORD ws=RB              ; (F1) SS's
+    rb=DS1 wr=DS1 wid=WORD ws=RB            ; (F1) DS1's
+    open call=w2                            ; OPEN: (qprobe round 13, Q44) three words with no act (the call and the shared delay's 2)
+    flush bi                                ; FLUSH: the stream from the return offset in the new PS (bus-idle)
+    e seg=NBI ro                            ; E: the target's opcode, once delivered; (F5c) NBI: no maskable interrupt or single step at the next start (f5_step2)

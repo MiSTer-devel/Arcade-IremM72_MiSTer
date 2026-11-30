@@ -331,7 +331,10 @@ always @(posedge CLK_50M) begin
     end
 end
 
-wire reset = RESET | status[0] | buttons[1] | ~pll_init_locked;
+wire sdr_rom_write = ioctl_download && (ioctl_index == 0);
+// Held through the ROM download: the V35 takes its opcode table (the MRA's REGION_SECURE) then
+// and has to start from reset with it in place.
+wire reset = RESET | status[0] | buttons[1] | ~pll_init_locked | sdr_rom_write;
 
 ///////////////////////////////////////////////////////////////////////
 // SDRAM
@@ -344,7 +347,8 @@ wire [31:0] sdr_bg_dout;
 wire [24:0] sdr_bg_addr;
 wire sdr_bg_req, sdr_bg_rdy;
 
-wire [15:0] sdr_cpu_dout, sdr_cpu_din;
+wire [63:0] sdr_cpu_dout;
+wire [15:0] sdr_cpu_din;
 wire [24:0] sdr_cpu_addr;
 wire sdr_cpu_req;
 wire [1:0] sdr_cpu_wr_sel;
@@ -355,7 +359,6 @@ reg [15:0] sdr_rom_data;
 reg [1:0] sdr_rom_be;
 reg sdr_rom_req;
 
-wire sdr_rom_write = ioctl_download && (ioctl_index == 0);
 
 
 wire [24:0] sdr_ch3_addr = sdr_rom_write ? sdr_rom_addr : sdr_cpu_addr;
@@ -602,10 +605,6 @@ m72 #(.SS_VERSION(SS_VERSION)) m72(
     .ss_do_save(ss_save),
     .ss_do_restore(ss_load),
     .ss_state_out(),
-
-    // sim-only debug taps (pruned to zero without V30_BACKDOOR)
-    .dbg_v30_regs(),
-    .sdr_cpu_code(),
 
     .en_layer_a(en_layer_a),
     .en_layer_b(en_layer_b),

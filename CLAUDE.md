@@ -36,10 +36,14 @@ custom-chip reverse engineering.
   Instantiates the core.
 - **`rtl/m72.v` (`m72`)** — the actual arcade board. Wires together the CPU, video boards,
   sprite engine, sound, MCU, and interrupt controller. Start here to understand the core.
-- **CPU**: microcode-ROM-driven NEC V30 ucore in `rtl/v30/`, imported from
-  `nec_test`; `v30_bus.sv` adapts its multiplexed maximum-mode pins. `rtl/pal.sv`
-  (`address_translator`) decodes the CPU address/IO space into region requests and control
-  strobes — this is the memory map.
+- **CPU** (`kengo` branch): a NEC V35 (uPD70337), **nuV35** vendored in `rtl/V35/` from
+  https://github.com/wickerwaka/nuV35 the same way as Arcade-IremM90 (`rtl/V35/README.md`;
+  `v35.sv` is the pin adapter). Clocked by `ce_cpu` (X1 = 16MHz, catch-up after SDRAM ROM
+  stalls) in `rtl/m72.v`. Interrupts are the V35's own: INTP0 = vblank, INTP2 = raster line.
+  Ken-Go runs in secure mode with the opcode table the MRA loads (REGION_SECURE, bram_cs[0]).
+  `rtl/pal.sv` (`address_translator`) decodes MAME's `kengo_map` — this is the memory map.
+  The V30, the uPD71059 PIC and the i8751 MCU were removed on this branch; only Ken-Go and
+  Cosmic Cop are supported.
 - **Video**: `rtl/kna70h015.sv` generates video timing (H/V counters, blanking, interrupts).
   `rtl/board_b_d.sv` (+ `board_b_d_layer.sv`, `board_b_d_sdram.sv`) is the tilemap/background
   "B-D board" (layers A/B + palette). `rtl/sprite.sv` is the sprite engine. `rtl/kna91h014.v`
@@ -47,9 +51,6 @@ custom-chip reverse engineering.
   the bottom of `m72.v` (sprite over background priority, `CBLK`).
 - **Sound**: `rtl/sound.sv` — Z80 (`rtl/tv80/`, Verilog tv80 core) driving YM2151 (`rtl/jt51/`, jotego's core) and
   a sample/DAC path (`rtl/sample_rom.sv`). M84 vs M72 sound differences are gated by `m84`.
-- **MCU / protection**: `rtl/mcu.sv` + `rtl/mcu_emulator.sv` (8051 core in `rtl/8051/`) emulate
-  the i8751 used by some games (Gallop, Daiku no Gensan). Communicates with the main CPU via
-  `rtl/dualport_mailbox.sv`. `rtl/m72_pic.sv` is the UPD71059 interrupt controller.
 - **Memory**: `rtl/sdram.sv` — 3-channel SDRAM controller (ch1 background, ch2 sprites, ch3
   CPU ROM fetches + ROM download). CPU work RAM is a 64Kx16 block RAM in `rtl/m72.v`
   (`work_ram`; the hiscore module reads it via port B). Region base addresses and the
@@ -58,7 +59,8 @@ custom-chip reverse engineering.
   the MRA.
 - **Savestates**: ssbus/DDR-streaming architecture from Arcade-IGSPGM (`rtl/savestates.sv`,
   `rtl/memory_stream.sv`, controller FSM + section map in `rtl/m72.v`/`rtl/m72_pkg.sv`).
-  R-Type only for now; see `docs/savestates.md` for the design and known gaps.
+  The V35 section is its state port (park, then read/write), as on Arcade-IremM90; see
+  `docs/savestates.md` for the design and known gaps.
 
 ### Board configuration
 `board_cfg_t` (in `rtl/m72_pkg.sv`) selects behavior between M72/M81/M84 (`m84`, `memory_map`,
@@ -77,8 +79,8 @@ the relevant `.mra`.
   Build with `cd sim && make sim` (homebrew verilator + sdl2; capstone optional).
   Runs games from `roms/` zips via the loader-format MRAs in `releases/` (the MRAs under
   `docs/` are the old flat format and do NOT work with `rtl/rom.sv`). Headless JSON server
-  mode (`./sim --server`) for scripted testing. The V30 and nu8051 cores are
-  native SystemVerilog and are compiled directly by Verilator.
+  mode (`./sim --server`) for scripted testing. The V35 is compiled directly by Verilator
+  (`sim/Makefile` V35_CORE); `sim_top.sv` repacks its registers into the CPU-window vector.
   Key sim-vs-hardware notes: `rtl/sdram.sv` channels use edge-detected req + 1-cycle rdy
   pulse (modeled in `sim/sim_sdram.h`); `ioctl_wr` must pulse one clk_sys cycle per byte.
 

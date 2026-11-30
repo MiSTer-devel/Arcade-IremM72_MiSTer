@@ -198,24 +198,23 @@ wire [8:0] SH = ( ( m84 ? HE - 9'd4 : HE ) + adj_h ) ^ { 6'b0, {3{NL}} };
 reg [8:0] adj_v;
 reg [8:0] adj_h;
 
-// CPU tile-RAM write arbitration. WR_WAIT arrives from the T1 address latch so
-// READY is low before the ucore's evaluation point; WR remains the T3/Tw data
-// commit strobe. The request is held until SH[3] falls 1->0 - the slot right
-// after the tile load at SH[2:0]==3'b111. wr_serviced latches the single
-// physical bank write so the READY release is robust against the CE_PIX-vs-ce
-// clock phase; A/DIN remain stable for the whole wait.
+// CPU tile-RAM write arbitration. WR_WAIT is high for the whole write cycle from its address
+// phase, so READY is low before the V35 samples it in the cycle's first wait (its /MSTB falls only
+// after that wait). The cycle is granted at the slot right after the tile load at SH[2:0]==3'b111
+// (SH[3] falling), which releases READY; the write itself lands when the strobe (WR) follows. Port
+// A is the CPU's own, so the late write doesn't collide with the scan.
 reg sh3_q;
-reg wr_serviced;
+reg wr_granted;
 wire wr_window = CE_PIX & sh3_q & ~SH[3];       // SH[3] falling edge
-wire wr_commit = WR & wr_window & ~wr_serviced;  // exactly one bank write
+wire wr_commit = WR & wr_granted;
 
 always @(posedge CLK_32M) begin
     if (CE_PIX) sh3_q <= SH[3];
-    if (!WR_WAIT)       wr_serviced <= 1'b0;
-    else if (wr_commit) wr_serviced <= 1'b1;
+    if (!WR_WAIT)       wr_granted <= 1'b0;
+    else if (wr_window) wr_granted <= 1'b1;
 end
 
-assign wr_ready = ~WR_WAIT | wr_serviced;
+assign wr_ready = ~WR_WAIT | wr_granted;
 
 reg HREV1, VREV, HREV2;
 reg [15:0] COD;

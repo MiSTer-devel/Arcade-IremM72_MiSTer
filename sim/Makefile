@@ -12,12 +12,12 @@ VERILATED_DIR = verilated
 # Use the generated tv80 with auto_ss savestate ports (rtl/tv80_auto_ss.sv)
 USE_AUTO_SS = 1
 
-GAME ?= hharryu
+GAME ?= kengo
 
 VERILATOR = verilator
 VERILATOR_ARGS = --cc --make gmake --no-timing --trace-fst --vpi --Mdir $(VERILATED_DIR) --MMD --MP \
 				-CFLAGS -Wno-unknown-warning-option \
-				-DV30_BACKDOOR +incdir+../rtl/v30 +incdir+../rtl/nu8051 \
+				+incdir+../rtl/V35 \
 				-Wno-TIMESCALEMOD \
 				-Wno-STMTDLY \
 				-Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
@@ -66,7 +66,7 @@ CPPFLAGS+=-I$(VERILATED_DIR) $(shell pkg-config --cflags verilator)
 CPPFLAGS+=$(shell pkg-config --cflags sdl2)
 CPPFLAGS+=-Iimgui/ -Iimgui/backends/
 
-# Optional: capstone for V30 disassembly in the CPU window
+# Optional: capstone for V35 disassembly in the CPU window
 HAVE_CAPSTONE := $(shell pkg-config --exists capstone && echo 1)
 ifeq ($(HAVE_CAPSTONE),1)
 CPPFLAGS+=-DHAVE_CAPSTONE $(shell pkg-config --cflags capstone)
@@ -81,30 +81,22 @@ endif
 
 LDLIBS=$(shell pkg-config --libs sdl2) $(CAPSTONE_LIBS)
 
-# The V30 and the nu8051 MCU are now native SystemVerilog (rtl/v30/*.sv,
-# rtl/nu8051/*.sv), no netlist needed. No generated netlists remain.
 NETLISTS =
 
 HDL_SRC  = ../rtl/m72_pkg.sv
 # Savestate infrastructure: ssbus_if/ddr_if interfaces + streamer + primitives
 HDL_SRC += ../rtl/savestates.sv ../rtl/ddram.sv ../rtl/memory_stream.sv ../rtl/ram.sv
-# V30 ucore (package first) + microcode ROM + bus adapter
-HDL_SRC += ../rtl/v30/v30u_ss_pkg.sv ../rtl/v30/v30_core.sv
-HDL_SRC += ../rtl/v30/v30u_biu.sv ../rtl/v30/v30u_ucrom.sv ../rtl/v30/v30u_eu.sv
-HDL_SRC += ../rtl/v30/v30_bus.sv
-V30_UCORE_DEPS = $(wildcard ../rtl/v30/*.svh) ../rtl/v30/ucdecode.hex ../rtl/v30/ucrom.hex
-# nu8051 MCU core (package first)
-HDL_SRC += ../rtl/nu8051/nu8051_ss_pkg.sv ../rtl/nu8051/nu8051_core.sv
-HDL_SRC += ../rtl/nu8051/nu8051_seq.sv ../rtl/nu8051/nu8051_alu.sv
-HDL_SRC += ../rtl/nu8051/nu8051_iram.sv ../rtl/nu8051/nu8051_sfr.sv
-HDL_SRC += ../rtl/nu8051/nu8051_ports.sv ../rtl/nu8051/nu8051_timer.sv
-HDL_SRC += ../rtl/nu8051/nu8051_uart.sv ../rtl/nu8051/nu8051_irq.sv
-HDL_SRC += ../rtl/m72.v ../rtl/m72_pic.sv ../rtl/pal.sv
+# V35 CPU (nuV35, rtl/V35): packages first, then the core, then the adapter
+V35_CORE = v35_front_pkg v35_pkg v35_fn_pkg v35_bus v35_queue v35_loader v35_useq v35_ea v35_eu \
+           v35_regram v35_sfr v35_refresh v35_ss v35_top v35
+HDL_SRC += $(patsubst %,../rtl/V35/%.sv,$(V35_CORE))
+V35_DEPS = $(wildcard ../rtl/V35/*.svh) $(wildcard ../rtl/V35/*.hex)
+HDL_SRC += ../rtl/m72.v ../rtl/pal.sv
 HDL_SRC += ../rtl/kna70h015.sv ../rtl/kna91h014.v ../rtl/kna6034201.v
 HDL_SRC += ../rtl/board_b_d.sv ../rtl/board_b_d_layer.sv ../rtl/board_b_d_sdram.sv
 HDL_SRC += ../rtl/sprite.sv
 HDL_SRC += ../rtl/sound.sv ../rtl/sample_rom.sv
-HDL_SRC += ../rtl/mcu.sv ../rtl/mcu_emulator.sv ../rtl/dualport_mailbox.sv
+HDL_SRC += ../rtl/rom_cache.sv
 HDL_SRC += ../rtl/dpramv.sv ../rtl/rom.sv ../rtl/jtframe_frac_cen.v
 ifeq ($(USE_AUTO_SS),1)
 VERILATOR_ARGS += -DUSE_AUTO_SS
@@ -125,10 +117,10 @@ all: sim
 netlists:
 	scripts/gen_vhdl_netlists.sh
 
-$(VERILATED_DIR)/M72.mk: $(HDL_SRC) $(V30_UCORE_DEPS) Makefile
+$(VERILATED_DIR)/M72.mk: $(HDL_SRC) $(V35_DEPS) Makefile
 	$(VERILATOR) $(VERILATOR_ARGS) -o M72 --prefix M72 --top sim_top $(HDL_SRC)
 
-$(VERILATED_DIR)/M72__ALL.a: $(VERILATED_DIR)/M72.mk $(HDL_SRC) $(V30_UCORE_DEPS)
+$(VERILATED_DIR)/M72__ALL.a: $(VERILATED_DIR)/M72.mk $(HDL_SRC) $(V35_DEPS)
 	$(MAKE) -C $(VERILATED_DIR) -f M72.mk
 
 $(OBJ_DIR)/%.o: %.cpp

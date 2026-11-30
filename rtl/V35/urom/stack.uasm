@@ -1,0 +1,200 @@
+; MX1 the stack forms without a ModR/M byte that the gate families run beside the memory forms
+; (F25): PUSH / POP sreg, PUSH R / POP R, TRANS, PREPARE (level 0), DISPOSE. The shapes as bus.uasm's PUSH /
+; POP r16 (V20 PUSH_R16 0028-002A, POP_R16 002C-002F), TRANS (V20 XLAT 012C-012E), DISPOSE (V20
+; LEAVE 0274-0277). The reservation rises at the opcode's E pop (resv=e: the routine posts and
+; pops no byte its request's address needs).
+
+; PUSH sreg (06 0E 16 1E): measured 10 (a6 PUSH DS0 / PUSH PS: even 9, odd 11)
+routine push_sr op=06,0E,16,1E book="PUSH sreg" diff=2 why="OPEN: silicon longer than the book (measured, the qprobe shapes below; the extra words OPEN): (qprobe round 8, Q22) PUSH sreg is PUSH r16 one word later, `. . . Y . . . N .` (the qprobe ld-pushs runs, 18 / 18 in the model): SP - 2, SP, the address and the segment register's datum, a word with no act, Y (the request word: the write due four clocks after it, posted three words later), two words with no act, the post, E with the next opcode's release; the boundary after it waits for the write's last clock (rule 7); two beyond the book in the book check's machine (E held to the write's end: the on-chip timing); before round 8: book error of one: the book's 10 against silicon's 10 (a6 PUSH DS0 / PUSH PS, docs/v35s-mechanisms/classes.md PUSH_SEG) less the dispatch's fetch stall: 9 (WO48, build/overseer/ramen-design5 DESIGN5.md) OPEN at RAMEN 0, a word count read from the pins: the next opcode released one word in front of the early end's E (`er`: silicon starts a fetch on S + 4, a clock before the early end's E; f5_wu_k us 5 -> 8 of 8); why silicon releases there is not known; (WO49, build/overseer/miss339-rows2 ROWS2.md section 3, f5_wy_s2: PUSH DS0 stepped across a five-clock fetch at 2 waits, 121 -> 124 of 124; corpus group F, 9 PUSH sreg runs) OPEN, a word count read from the pins: the request word is the third word and the word with no act stands behind it (`. . Y . . . . N .`: the write due five clocks after Y); at 0 and 1 wait the two placements give the same clocks"
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG ra=SOPR d2=OPRW s2=RA        ; SP <- SP - 2; the address register <- it; the segment register (the opcode's bits 4:3) into the write datum
+    rl=x bi                                 ; (qprobe round 8; WO49, miss339-rows2 F) Y: the request word, one word earlier than round 8 placed it (the write due five clocks after it, posted four words later): waits while a fetch has two clocks or more left
+    open                                    ; OPEN: (qprobe round 8) a word with no act (PUSH r16's shape one word later); (WO49) behind Y, not in front of it
+    er                                      ; (WO48) the early end with the release a word ahead: with RAMEN 0 the next opcode is released here (N: a fetch may start a clock ahead of E), the word after it is E, the word after that the dispatch; with RAMEN 1 a word with no act (qprobe round 8)
+    open                                    ; OPEN: (qprobe round 8) a word with no act; (WO48) with RAMEN 0 the early end's E (no release of its own)
+    bus=MEMW seg=SS wid=WORD                ; post the write at SS:SP (Y + 4)
+    e ro                                    ; E: the next opcode released (N); an on-chip store holds it to the write's end (RAMEN)
+
+; POP sreg (07 17 1F): measured 12 (a6 POP DS0 / POP DS1: even 11, odd 13)
+routine pop_sr op=07,17,1F book="POP sreg" why="OPEN: (qprobe round 8, Q22) POP sreg is POP r16 with one word more, `. . Y DN . .` (the qprobe ld-pops runs, 18 / 18 in the model): SP into the address register, SP + 2, Y (SP's write: the request word, the read due four clocks after it, posted three words later), two words with no act, the post, D N (F: the segment register <- the datum; the next opcode released), E, the dispatch; before round 8: book error of one: the book's 12 against silicon's 12 (a6 POP DS0 / POP DS1, docs/v35s-mechanisms/classes.md POP_SEG) less the dispatch's fetch stall: 11"
+    rb=SP wid=WORD d1=ADDR s1=RB            ; SP into the address register
+    rb=SP wid=WORD alu=INC2 ax=RB           ; SP + 2
+    wr=SP wid=WORD ws=SIG rl=x bi           ; (qprobe round 8) Y: the request word (the read due four clocks after it, posted three words later); SP <- SP + 2
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:SP (a word; the address register: SP before the add) (Y + 3)
+    f wr=SOPR wid=WORD ws=OPR ro            ; D: F: the segment register <- the datum (RAM and the segment flop); (qprobe round 8) N: the next opcode released
+    e nb                                    ; E; (F3) nb: no interrupt or single step at the next instruction's start (f3_step)
+
+; PUSH R (60): the eight registers (AW CW DW BW, SP's value before, BP IX IY) pushed one a word,
+; each word the register's read into the write datum with the post at SS:SIGMA and SIGMA - 2
+; (the next one waits for the last write's end: the one request), SP <- SP - 16 on the last
+routine push_all op=60 book="PUSH R" diff=2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 11, Q34 'also read': PUSH R / POP R; the ROM's growth, user 2026-11-16) PUSH R is `. . B .`, seven `Y D .`, `Y G N .` (the qprobe pusha runs: period 9, the STM iteration): eight pushes, each its own request word, the write three words later, D its end; SP's pushed value the one before the instruction (tmpc), SP written with the last request (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) OPEN at RAMEN 0, a word count read from the pins: IX's push posted one word later (a mode post p1 / p0: 1 word), silicon's gap in front of the seventh push one clock longer at 0, 1 and 2 waits (f5_wt, f5_wv_c); why silicon has the word is not known"
+    rb=SP wid=WORD d1=TC s1=RB alu=DEC2 ax=RB ; SP into tmpc (the value pushed for SP); SIGMA = SP - 2
+    open                                    ; OPEN: a word with no act
+    bi                                      ; B: the bus-idle third word
+    open                                    ; OPEN: a word with no act
+    ra=AW wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: AW into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=CW wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: CW into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=DW wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: DW into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=BW wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: BW into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    wid=WORD d1=OPRW s1=TC d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: SP before into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=BP wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: BP into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=IX wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi ; Y: IX into the write datum; the address register <- SIGMA; SIGMA - 2
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD p1             ; post the push (Y + 3) ; (WO47) p1: posted here with RAMEN 1
+    bus=MEMW seg=SS wid=WORD p0             ; (WO47) p0: IX's push posted here with RAMEN 0 (silicon: this push one clock later at 0, 1 and 2 waits); with RAMEN 1 a word under the push
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: a word with no act
+    ra=IY wid=WORD d1=OPRW s1=RA d2=ADDR s2=SIG alu=DEC2 ax=SIG rl=x bi wr=SP ws=SIG ; Y: IY into the write datum; the address register <- SIGMA; SIGMA - 2; SP <- SP - 16 (SIGMA before the step: the last address)
+    open                                    ; OPEN: a word with no act (WO46: the ee word after it was the shared delay's word)
+    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch
+    bus=MEMW seg=SS wid=WORD                ; post the push (Y + 3)
+    e ro bi                                 ; E: G N (held to the write's end on the on-chip page: RAMEN)
+
+; POP R (61): eight reads at SS:SP up (IY IX BP, SP's word read and discarded, BW DW CW AW),
+; each F word the register's write with the next read's post and SIGMA + 2, SP <- SP + 16
+routine pop_all op=61 book="POP R" diff=0 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 11, Q34 'also read': PUSH R / POP R; the ROM's growth, user 2026-11-16) POP R is `. .`, seven `Y D .`, `Y DN .` (the qprobe popa runs): eight reads at SS:SP up, each its request word, the read three words later, D with the register's write (SP's word discarded); SP <- SP + 16 with the last request (WO47, build/overseer/ramen-design3 DESIGN3.md; at RAMEN 1 every clock as before: the access wait is the F word it replaced, a p0 word and the words under an access run inside the cycle) at RAMEN 0 the six reads behind IY's, IX's, BP's, SP's, DW's and CW's posts end on an access wait (fa), each datum taken on the word in front of the next post (the delay's last word: no word added); OPEN at RAMEN 0, read from the pins: BW's element keeps its F (silicon runs that element with the full wait at 0, 1 and 2 waits, the gap behind the fifth read C + 6); why is not known"
+    rb=SP wid=WORD d1=ADDR s1=RB alu=INC2 ax=RB ; SP into the address register; SIGMA = SP + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open                                    ; OPEN: a word with no act
+    f wr=IY wid=WORD ws=OPR                 ; (WO47) F: the datum wait: the register <- the datum, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open                                    ; OPEN: a word with no act
+    f wr=IX wid=WORD ws=OPR                 ; (WO47) F: the datum wait: the register <- the datum, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open                                    ; OPEN: a word with no act
+    f wr=BP wid=WORD ws=OPR                 ; (WO47) F: the datum wait: the register <- the datum, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open                                    ; OPEN: a word with no act
+    f                                       ; (WO47) F: the datum wait (SP's word discarded), in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    f wr=BW wid=WORD ws=OPR d1=ADDR s1=SIG alu=INC2 ax=SIG ; D: F: BW <- the datum; the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi                                 ; Y: the request word (the read three words later)
+    open                                    ; OPEN: a word with no act
+    f wr=DW wid=WORD ws=OPR                 ; (WO47) F: the datum wait: the register <- the datum, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    fa wid=WORD d1=ADDR s1=SIG alu=INC2 ax=SIG ; (WO47) the access wait (RAMEN 1); the next address; SIGMA + 2
+    open                                    ; OPEN: a word with no act
+    rl=x bi wr=SP wid=WORD ws=SIG                                 ; Y: the request word (the read three words later); SP <- SP + 16
+    open                                    ; OPEN: a word with no act
+    f wr=CW wid=WORD ws=OPR                 ; (WO47) F: the datum wait: the register <- the datum, in front of the next post (was the delay's last word)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:[address] (Y + 3)
+    f wr=AW wid=WORD ws=OPR e ro            ; D N: F: AW <- the datum; E
+
+; TRANS (D7; V20 XLAT 012C-012E: AX -> tmpaL, BX -> tmpb; SIGMA -> IND, MEMR; OPR -> AL [FE])
+routine trans op=D7 book="TRANS" why="OPEN: (qprobe round 8, Q22) TRANS is `. . Y DN .` (the qprobe ld-xlat runs): AL into tmpb, BW + AL, the sum into the address register with Y (the request word: the read due four clocks after it, posted three words later), two words with no act, the byte read's post (DS0 or the prefix's), D N (F: AL <- the datum; E): the book's 11 (before round 8: V20 XLAT 012C-012E, three book clocks with no act before the post)"
+    ra=AW wid=BYTE d1=TB s1=RA              ; AL into tmpb (zero-extended: the low lane) (012C AX -> tmpaL)
+    ra=BW wid=WORD alu=ADD ax=RA ay=TB      ; BW + AL into SIGMA (012C BX -> tmpb; the sum)
+    d1=ADDR s1=SIG rl=x bi                  ; the address register <- the sum; (qprobe round 8) Y: the request word
+    open call=w1                            ; OPEN: (qprobe round 8) a word with no act (2 clocks: the call and the shared delay's 1)
+    wid=BYTE bus=MEMR seg=DSP               ; post the byte read (DS0 or the prefix's) (012D) (Y + 3)
+    f wr=AW wid=BYTE ws=OPR e ro            ; D: F: AL <- the datum (012E OPR -> AL); E; N
+
+; DISPOSE (C9; V20 LEAVE 0274-0277: BP -> IND, BP -> tmpb, MEMR SS; BP + 2; SIGMA -> SP; OPR -> BP)
+routine dispose op=C9 book="DISPOSE" diff=0 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 12, Q40) DISPOSE is `. . Y DN .` (the POP routine; the qprobe disp runs): BP into the address register, BP + 2, SP <- it with Y, the read at SS:BP (Y + 3), F: BP <- the datum with E"
+    rb=BP wid=WORD d1=ADDR s1=RB            ; BP into the address register (0274)
+    rb=BP wid=WORD alu=INC2 ax=RB           ; BP + 2 (0275)
+    wr=SP wid=WORD ws=SIG rl=x bi           ; SP <- BP + 2 (0276); (qprobe round 12, Q40) Y: the request word (the read posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
+    bus=MEMR seg=SS wid=WORD                ; post the read at SS:BP (Y + 3)
+    f wr=BP wid=WORD ws=OPR e ro            ; D N: F: BP <- the datum (0277 OPR -> BP); E
+
+; PREPARE imm16,imm8 (C8): the frame (F25's PREPARE 0,0) and (F5b) the level's display. The level
+; byte is used whole (f5x prepare, receipt f5-f5x-socket: 0-255, not reduced mod 32): BP pushed,
+; for level L >= 1 the L - 1 words at SS:[BP - 2], [BP - 4], ... (the old BP) pushed in turn,
+; then the frame pointer (SP after BP's push); BP <- the frame, SP <- SP - imm16. The level 0
+; path is the F25 shape unchanged: the level's path leaves it on the word that posts BP's write.
+routine prepare op=C8 book="PREPARE imm16,imm8" bookv=26 n=0 diff=2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 12, Q40) PREPARE imm16,0 is `. . Y D . . . PP2 . P . C . . . . . . . . N .` (the qprobe prep runs; (WO49, R1L item 2) OPEN, a word count read from the pins: the level byte released one word after imm16, not on the next word as Q40 read it: f5_wv_d p0 / p1 at j0 / j1 alignment 0 with seven bytes held, f5_wv_g levels 0 .. 4, f5_wx_b 72 of 72; MOV r16,imm16 / ADD AW,imm16 at the same leads exclude a slow hand-over of a held byte; why silicon releases it there is not known): BP's push first (Y, the write three words later, D its end), the three operand bytes released behind it, the commit word two words after the last; level L >= 1: the same head, seven words, L - 1 copies `U D . . . Z D . .` (read the display word, push it: 18 clocks), the frame pointer's push `. Z D . . . . N .` (WO48, build/overseer/ramen-design5 DESIGN5.md) OPEN at RAMEN 1, a word count read from the pins: one word with no act in front of every copy after the first (the copy loop's back edge, `prep_d0`: silicon's copies after the first are one clock later, read to push 9 and push to the next read 9; levels 3 and 4 of f5_wv_g, 0 -> 42 of 48); the first copy and the last copy's way into the tail keep their clocks; the tail is written twice (the assembler shares it); why silicon has the word is not known; PREPARE at RAMEN 0 beyond what falls out is not built"
+    rb=SP wid=WORD alu=DEC2 ax=RB ra=BP d1=TB s1=RA ; read SP; SP - 2; (F5b) the old BP into tmpb (the display's base)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG ra=BP d2=OPRW s2=RA ; SP <- SP - 2; the address register <- it; BP into the write datum
+    d1=TA s1=SIG rl=x bi                    ; the frame (SP - 2) into tmpa; (qprobe round 12, Q40) Y: the request word (BP's push posted three words later)
+    open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
+    bus=MEMW seg=SS wid=WORD                ; post BP's push at SS:SP (Y + 3)
+    f wr=BP wid=WORD ws=TA                  ; D: F: the push's end; BP <- the frame
+    pop=dl                                  ; pop imm16's low byte (the frame's size)
+    pop=dh                                  ; pop its high byte
+    pop=il                                  ; pop imm8 (the level, used whole: f5x prepare)
+    rl=2                                    ; (qprobe round 12, Q40) P P2: imm16 released
+    cnt=IL                                  ; (F5b) the counter <- the level
+    wid=WORD alu=NEG ax=DISP rl=1           ; SIGMA <- 0 - imm16 (a word); (R1L) P: the level released here, two words after imm16's (`PP2 . P`: f5_wv_d p0 / p1 at j0 / j1 al 0, seven bytes held: the fetch on this clock)
+    wid=WORD alu=ADD ax=TA ay=SIG d1=TC s1=SIG ; the frame - imm16 (level 0's SP); 0 - imm16 kept in tmpc (the level path's last step)
+    bi alt jnc=CNTZ:prep_l                  ; (qprobe round 12, Q40) C: the commit word (three words after the last byte's release); a level >= 1: the display
+    wr=SP wid=WORD ws=SIG                   ; SP <- the frame - imm16
+    open call=w6                            ; OPEN: (qprobe round 12, Q40) seven words with no act (the call and the shared delay's 6)
+    e ro                                    ; E: pop the next opcode (N)
+; level L >= 1: seven words, the L - 1 copies, the frame pointer's push (the counter: L, a copy
+; while it is not 1 at the loop word)
+prep_l: open call=w5                        ; OPEN: (qprobe round 12, Q40) six words with no act after the commit word (the call and the shared delay's 5)
+prep_lp: loop=prep_d                        ; the counter's step: a display word to copy while it was not 1 (the seventh word; a copy's ninth)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; the tail's first word: SP - 2 (the frame pointer's push)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TA ; Z: SP <- it; the address register <- it; the frame into the write datum
+    bus=MEMW seg=SS wid=WORD                ; post the frame pointer's push at SS:SP
+    f                                       ; D: F: the push's end
+    rb=SP wid=WORD alu=ADD ax=RB ay=TC      ; SP - imm16 (tmpc: 0 - imm16)
+    wr=SP wid=WORD ws=SIG                   ; SP <- it
+    open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
+    e ro                                    ; E: pop the next opcode (N)
+prep_d0: open                               ; OPEN: (WO48, ramen-design5) a copy after the first: a word with no act in front of it (f5_wv_g, levels 3 and 4: each copy after the first one clock later than the core had it)
+prep_d: wid=WORD alu=DEC2 ax=TB             ; U: the display's next word: tmpb - 2
+    d1=TB s1=SIG d2=ADDR s2=SIG wid=WORD bus=MEMR seg=SS ; tmpb <- it; the address register <- it; post the read at SS:[tmpb]
+    f d1=OPRW s1=OPR rb=SP wid=WORD alu=DEC2 ax=RB ; D: F: the datum into the write datum; SP - 2
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG    ; SP <- SP - 2; the address register <- it
+    open call=w2                            ; OPEN: (qprobe round 12, Q40) three words with no act (the call and the shared delay's 2)
+    bus=MEMW seg=SS wid=WORD                ; Z: post the copy's push at SS:SP
+    f                                       ; D: F: the push's end
+    open                                    ; OPEN: (qprobe round 12, Q40) a word with no act
+    loop=prep_d0                            ; (WO48, ramen-design5) the counter's step behind a copy: another copy is a word further (f5_wv_g: levels 3 and 4); the last falls into the tail
+; the tail again (the same words as prep_lp's: the assembler shares them)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; the tail's first word: SP - 2 (the frame pointer's push)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TA ; Z: SP <- it; the address register <- it; the frame into the write datum
+    bus=MEMW seg=SS wid=WORD                ; post the frame pointer's push at SS:SP
+    f                                       ; D: F: the push's end
+    rb=SP wid=WORD alu=ADD ax=RB ay=TC      ; SP - imm16 (tmpc: 0 - imm16)
+    wr=SP wid=WORD ws=SIG                   ; SP <- it
+    open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
+    e ro                                    ; E: pop the next opcode (N)

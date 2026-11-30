@@ -78,7 +78,7 @@ void PrintStateProgress(const char *op, const char *phase, M72 *top, uint64_t el
 
     std::fprintf(stderr,
                  "[sim-state] %s %s: %s elapsed=%" PRIu64
-                 " ss=%s(%u) pause=%u paused=%u read=%u write=%u v30_quiet=%u ss_err=%u"
+                 " ss=%s(%u) pause=%u paused=%u read=%u write=%u v35_parked=%u"
                  " stream=%s(%u) is_reading=%u rd_req=%u wr_req=%u query=%u"
                  " chunk_idx=%u chunk_addr=0x%08x remaining=%u width=%u word=%u"
                  " current=0x%08x end=0x%08x ddr_busy=%u ddr_read_done=%u\n",
@@ -92,8 +92,7 @@ void PrintStateProgress(const char *op, const char *phase, M72 *top, uint64_t el
                  m72.paused,
                  m72.ss_read,
                  m72.ss_write,
-                 m72.v30_ss_quiet,
-                 m72.v30__DOT__ss_err,
+                 m72.v35_ss_parked,
                  MemoryStreamStateName(streamState),
                  streamState,
                  m72.__PVT__save_state_data__DOT__memory_stream__DOT__is_reading,
@@ -258,14 +257,6 @@ bool SimState::RestoreState(const char *filename)
     mTop->ss_do_restore = 0;
     if (!TickUntilStateCondition(mTop, "restore", "state machine idle", [&] { return mTop->ss_state_out == 0; }))
         return false;
-
-    if (mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.v30__DOT__ss_err)
-    {
-        std::fprintf(stderr,
-                     "[sim-state] restore rejected: incompatible V30 savestate map\n");
-        std::fflush(stderr);
-        return false;
-    }
 
     {
         uint64_t fileVer = mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.ss_restored_version;

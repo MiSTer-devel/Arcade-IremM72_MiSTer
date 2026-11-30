@@ -26,7 +26,7 @@ lint_off -rule BLKANDNBLK -file "*/rtl/sprite.sv"
 lint_off -rule BLKANDNBLK -file "*sprite.sv"
 
 // By-design patterns in the core RTL:
-lint_off -rule CASEX          // mcu.sv address decode uses casex intentionally
+lint_off -rule CASEX          // pal.sv address decode uses casex intentionally
 lint_off -rule MULTIDRIVEN    // dpramv true dual-port RAM writes from both ports
 lint_off -rule PINMISSING     // unused ports intentionally left unconnected
 lint_off -rule IMPLICITSTATIC // netlist/task statics, no functional impact
@@ -34,16 +34,13 @@ lint_off -rule REALCVT        // constant real->int conversions in params
 
 // Make internal storage of the BRAM models public so the C++ harness can
 // inspect/patch RAM contents directly (hex editors, DebugLink).
-// nu8051 core keeps its 256B IRAM inside the core (nu8051_iram u_iram);
-// expose its array for the MCU_RAM memory view.
-public -module "nu8051_iram" -var "mem"
 public -module "dpramv" -var "ram"
 public -module "dpramv_cen" -var "ram"
 public -module "dualport_ram_unreg" -var "ram"
 public -module "dualport_ram_be" -var "ram"
 public -module "singleport_ram" -var "ram"
 
-// Sound command monitor (sim_sound_ui.cpp): the V30 -> Z80 latch strobes and
+// Sound command monitor (sim_sound_ui.cpp): the CPU -> Z80 latch strobes and
 // the CPU write-data bus, so the harness can log every sound command byte the
 // game sends without touching the synthesis RTL.
 public -module "m72" -var "snd_latch1_wr"
@@ -82,3 +79,22 @@ public -module "jt51_eg" -var "step_VI"
 public -module "jt51_eg" -var "cnt_V"
 public -module "jt51_eg" -var "cnt_out"
 public -module "jt51_eg" -var "eg_cnt"
+
+// V35 (nuV35) architectural state for the CPU window and the DebugLink
+// register report (sim_core.cpp GetCpuRegs).
+public -module "v35_eu" -var "psw"
+public -module "v35_eu" -var "ps"
+public -module "v35_eu" -var "ss"
+public -module "v35_eu" -var "ds0"
+public -module "v35_eu" -var "ds1"
+public -module "v35_regram" -var "ae"
+public -module "v35_regram" -var "ao"
+public -module "v35_top" -var "ir_addr_c"
+public -module "v35_sfr" -var "prc"
+public -module "v35_sfr" -var "wtc"
+public -module "v35_sfr" -var "rfm"
+
+// CPU clock-enable train (rtl/m72.v): the reference X1 count and the CPU's, for checking that
+// the V35 gets its 16MHz (signal.read; their difference is the catch-up backlog)
+public -module "m72" -var "ce_steady_count"
+public -module "m72" -var "ce_cpu_count"

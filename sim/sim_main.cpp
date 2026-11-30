@@ -53,7 +53,7 @@ int main(int argc, char **argv)
 
     if (target.empty())
     {
-        target = "hharryu";
+        target = "kengo";
     }
 
     if (target.length() > 4 && target.substr(target.length() - 4) == ".mra")

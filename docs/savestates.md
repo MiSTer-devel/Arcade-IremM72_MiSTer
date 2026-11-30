@@ -11,30 +11,29 @@ gathers the sections into a chunked stream in a DDR window (4 slots x 4MB at
 
 1. `ss_do_save` -> the controller requests a pause. In addition to the normal
    pause conditions (bus idle, no SDRAM request in flight) a savestate pause
-   requires the V30 BIU to be bus-quiet (`SS_BUS_QUIET`) and the sprite DMA
-   idle (`TNSL`), so every RAM port the streamer hijacks is inert.
+   parks the V35 through its state port (`ss_req` held until `ss_parked`: it
+   runs to an instruction boundary and freezes with its bus at rest) and
+   waits for the sprite DMA to be idle (`TNSL`), so every RAM port the
+   streamer hijacks is inert.
 2. After a short settle, `save_state_data` enumerates all sections (query with
    timeout — sections that don't answer are skipped) and streams them into the
    DDR slot.
-3. On restore the stream is scattered back; the V30's full architectural and
-   micro state is written through its 228-entry ucore SS register file
-   (`rtl/v30/v30_bus.sv` slave), the Z80 through the generated
+3. On restore the stream is scattered back; the V35's state is written
+   through its 118h-word state port (`rtl/V35/v35_ss.sv`, the SSIDX_V35
+   slave in `rtl/m72.v`, as on Arcade-IremM90), the Z80 through the generated
    `tv80_auto_ss.sv` (`auto_save_adaptor2`), and everything else through
-   per-module slaves. A short drain satisfies the V30's write-staging
-   contract, the bus adapter is reset to idle (`ss_restore_done`), and the
-   core resumes when the beam reaches the saved `paused_v/paused_h` position.
+   per-module slaves. The V35 is unparked when the controller drops
+   `ss_pause`, and the core resumes when the beam reaches the saved
+   `paused_v/paused_h` position.
 
 ## Section map
 
-See `SSIDX_*` in `rtl/m72_pkg.sv`: work RAM, V30 regfile, Z80, sound RAM +
-latches, sprite buffer/table/DMA state, both tilemap layers (VRAM + scroll
-regs), palettes, CRTC counters, interrupt controller, and a build-version
-stamp that round-trips through the file.
+See `SSIDX_*` in `rtl/m72_pkg.sv`: work RAM, the V35 state port, Z80, sound
+RAM + latches, sprite buffer/table/DMA state, both tilemap layers (VRAM +
+scroll regs), palettes, CRTC counters, YM2151, the sample player, and a
+build-version stamp that round-trips through the file.
 
-The ucore CPU map has tag/version `0x8E` and is not compatible with states
-created by the previous FSM-based V30 implementation. Create new states after
-upgrading the core; an older CPU section raises the V30 SS error, its payload
-is discarded, and the simulator reports `load_failed`.
+The section map is not compatible with states from the V30 builds on `main`.
 
 ## Simulator
 
@@ -46,7 +45,7 @@ is discarded, and the simulator reports `load_failed`.
   is stable and can be parsed/patched externally — handy for injecting
   synthetic hardware state (e.g. a hand-built sprite table) during debugging.
 - Debug: `signal.read` names `ss_state_out`, `ss_pause`, `ss_paused`,
-  `ss_read`, `ss_write`, `ss_v30_quiet`, `ss_v30_err`, `ss_stream_*`.
+  `ss_read`, `ss_write`, `ss_v35_parked`, `ss_stream_*`.
 - Env knobs: `M72_STATE_TIMEOUT_TICKS`, `M72_STATE_PROGRESS_TICKS`,
   `M72_STATE_SECTION_TRACE=1` (logs each section during save/restore).
 
@@ -106,10 +105,8 @@ screen-rotation framebuffer through `ddr_mux`.
 
 ## Known gaps / scope
 
-- **Only R-Type is validated** (memory map 0, no MCU/samples). State the
-  other games need — MCU internal/external RAM, the CPU/MCU mailbox, the
-  sample player, M84 specifics — is intentionally not saved yet; other games
-  will not restore correctly.
+- **V35 builds (`kengo` branch):** only the Ken-Go / Cosmic Cop board exists
+  here. The V35's secure-mode opcode table is loaded from the MRA, not saved.
 - **FPGA hardware untested.** The OSD wiring is in place but has not been
   validated on a DE10-Nano yet.
 - Audio filter (IIR) state, sprite line buffers and the pause-replay scroll

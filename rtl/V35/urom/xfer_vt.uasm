@@ -1,0 +1,11 @@
+; (F4d) the vectored interrupt entry's body (README "F4 (part D)"), from trap.uasm's iv_c (the
+; maskable take and INT after its acknowledge; NMI too). Silicon runs it as BRK 3's body: the
+; vector's offset read, the PSW pushed, the segment read, PS pushed, the PC pushed, the handler's
+; fetch 48 clocks after the offset's read (f4_tm tm01, receipts f4-f4_tm-socket-trace.json; the
+; corpus's F37-out-brk-brk3-pE-w2 the same order and the same 48 clocks). The words are
+; xfer.uasm brk3's from its F after the offset's read, one for one (its no-act clocks the same
+; shared delays), with two sources the interrupt needs: the vector's address from tmpb (IVEC's,
+; not the format's VEC) and the PC pushed the interrupted instruction's start (PC with ist, not
+; the return offset). This file sorts last: no other routine's ROM address moves.
+; (qprobe round 12) the body above is gone: the acknowledge now runs INT 3's own words from
+; their request word (trap.uasm iv_c, xfer.uasm brk_y).

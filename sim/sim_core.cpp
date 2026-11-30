@@ -126,13 +126,6 @@ void SimCore::Init()
               std::make_unique<Memory8b>(syms->TOP__sim_top__m72_inst__sound__sound_rom_ram.ram.m_storage, 65536));
     SetMemory(MemoryRegion::SAMPLE_ROM,
               std::make_unique<Memory8b>(syms->TOP__sim_top__m72_inst__sample_rom__sample_rom.ram.m_storage, 131072));
-    SetMemory(MemoryRegion::MCU_RAM,
-              std::make_unique<Memory8b>(syms->TOP__sim_top__m72_inst__mcu__nu8051__u_iram.mem.m_storage, 256));
-    SetMemory(MemoryRegion::MCU_ROM,
-              std::make_unique<Memory8b>(syms->TOP__sim_top__m72_inst__mcu__prom.ram.m_storage, 8192));
-    SetMemory(MemoryRegion::MCU_SHARED_RAM,
-              std::make_unique<Memory16b>(syms->TOP__sim_top__m72_inst__mcu_shared_ram__ram_0.ram.m_storage,
-                                          syms->TOP__sim_top__m72_inst__mcu_shared_ram__ram_1.ram.m_storage, 4096));
     // VRAM layers: 4-way byte-interleaved dpramv banks; exposed as raw banks
     // for now (proper interleaved view when the gfx debug tooling lands).
     SetMemory(MemoryRegion::VRAM_A,
@@ -167,9 +160,9 @@ void SimCore::ServiceSdramChannels()
         mTop->sdr_sprite_rdy = rdy;
     }
 
-    // ch3: cpu r/w + rom download, 16-bit
+    // ch3: cpu rom cache fills (64-bit reads) + rom download (16-bit writes)
     {
-        uint16_t dout;
+        uint64_t dout;
         uint8_t rdy;
         mSDRAM->UpdateChannelPulse16(2, 3, mTop->sdr_ch3_addr, mTop->sdr_ch3_req, mTop->sdr_ch3_rnw, mTop->sdr_ch3_be,
                                      mTop->sdr_ch3_din, &dout, &rdy);
@@ -495,10 +488,19 @@ void SimCore::SetSignalWatchpointCallback(std::function<bool()> callback)
     mSignalWatchpointCallback = std::move(callback);
 }
 
-void SimCore::StartTrace(const char *filename, int depth)
+bool SimCore::StartTrace(const char *filename, int depth)
 {
     if (!mContextp || !mTop)
-        return;
+        return false;
+
+    // The UI passes mTraceFilename itself, so only copy a different buffer
+    if (filename != mTraceFilename)
+    {
+        size_t len = strlen(filename);
+        if (len >= sizeof(mTraceFilename))
+            return false;
+        memcpy(mTraceFilename, filename, len + 1);
+    }
 
     if (mTfp)
     {
@@ -506,13 +508,13 @@ void SimCore::StartTrace(const char *filename, int depth)
         mTfp.reset();
     }
 
-    strcpy(mTraceFilename, filename);
     mTraceDepth = depth;
 
     mTfp = std::make_unique<VerilatedFstC>();
     mTop->trace(mTfp.get(), mTraceDepth);
     mTfp->open(mTraceFilename);
     mTraceActive = true;
+    return true;
 }
 
 void SimCore::StopTrace()

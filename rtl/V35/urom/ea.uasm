@@ -1,0 +1,93 @@
+; MX1 the effective address's heads (docs/v35s-mechanisms.md section 3.5: the ROM has no EA
+; routine; the EA's clocks are the displacement bytes' pops and one add). A memory routine's
+; first word is the add (ea=BI: the ModR/M mode's base on port A + its index on port B + the
+; popped displacement into the address register, the default segment SS for a BP mode); the
+; pops come before it, in the heads below. The word after E of a ModR/M memory cell dispatches
+; to the head of the registered ModR/M byte's mode with the routine's entry in the return
+; register (the dispatch's call: the V20 loader's mode branch, S_D8 / S_D16, before the
+; routine's first row, v30-structure.md section 6); the head pops and returns. No head reads a
+; register or posts: the pops alone, and the book's EA clock where they leave one.
+;
+; Two sets, by the routine's header (the decode table's eab bit for its cells):
+;   ea=book  the book's EA: 3 clocks at mod 00 and 01 and for the direct address, 4 at mod 10
+;            (v35_book_clocks.json EA_values). Each mode's pops and the add, and the book clock
+;            they do not fill as an OPEN word; at mod 00 (the add alone against the book's 3)
+;            one OPEN word, the second clock a book error: silicon's EA table puts [reg] and
+;            [base+index] one clock under every d8 form, where the book charges EA 3 for both
+;            (docs/v35s-eu-timing.md M4: +0 / +1 / +2).
+;   ea=bare  the pops alone (mod 00 enters the routine's add directly): for the routines whose
+;            own acts already exceed the book's clocks after the EA (the store's datum read
+;            behind the add's two ports, the RMW's write post), so that no path carries an OPEN
+;            word beyond the book.
+
+routine eab0 diff=m00:-1 why="book error of one at mod 00 (the add one clock, the book's EA 3): docs/v35s-eu-timing.md M4, [reg] and [base+index] +0 against any + d8 +1 where the book charges EA 3 for both; one book clock stays (OPEN)"
+    open ret                                ; OPEN: the book's EA clock at mod 00 the add does not fill; return to the routine's add
+
+routine eab8
+    open                                    ; OPEN: the book's EA clock at mod 01 the pop and the add do not fill (EA 3), before the pop (MX1b: the displacement taken at S+3, the operand bytes' latency, F4-push-ld_bw_d8-k2-pE-w0)
+    pop=dl ret                              ; pop the displacement byte (d8, S+3); return to the add
+
+routine eab16 diff=d16:-1 why="book error of one at mod 10 (the two pops and the add, 3, against the book's EA 4): the frozen model exact on F4-push-ld_bw_d16-k2-pE-w0 and F5-push-add_m_imm_d16-k2-pE-w0 posts a d16 form's read at S+6, one clock after [BW]'s, as d8's (MX1b)"
+    pop=dl                                  ; pop the displacement's low byte (d16)
+    pop=dh ret                              ; pop its high byte; return to the add
+
+routine ea8
+    pop=dl ret                              ; pop the displacement byte (d8); return to the routine's add
+
+; the direct address (mod 00 rm 110) in both sets (its two pops and the add are the book's EA 3),
+; and mod 10 in the bare set
+routine ead
+    pop=dl                                  ; pop the displacement's (the direct address's) low byte
+    pop=dh ret                              ; pop its high byte; return to the routine's add
+
+; (qprobe round 6) ea=q: the measured heads of MOV r,mem / MOV mem,r (validation/v35s/qprobe/
+; model_m.py L_BW L_BI L_D8 L_D16 L_DIR S_BW S_D8 S_DIR; the qprobe lbw lbi ld8 ld16 ldir sbw
+; sd8 sdir runs): word 1 releases the ModR/M byte (the loader's mra), word 2 is the request word
+; (Y: the cycle four clocks after it, posted by the routine's first word), word 3 the add, word 4
+; releases the displacement (popped on words 1 and 2), in every mode (mod 00 too: m00 and
+; [BW+IX] measured; [BP+..] and the other bases by the same pattern, measured only for BW, IX)
+routine eaq0
+    open                                    ; OPEN: (qprobe round 6) word 1, the ModR/M byte released (mra)
+    rl=x bi                                 ; Y: the request word
+    ea=BI ra=BASE rb=INDEX                  ; the EA's add into the address register
+    ret                                     ; no displacement; return to the routine (the post)
+
+routine eaq8
+    pop=dl                                  ; the ModR/M byte released (mra); pop the displacement byte
+    rl=x bi                                 ; Y: the request word
+    ea=BI ra=BASE rb=INDEX                  ; the EA's add into the address register
+    rl=1 ret                                ; the displacement released; return to the routine (the post)
+
+routine eaq16
+    pop=dl                                  ; the ModR/M byte released (mra); pop the displacement's (the direct address's) low byte
+    pop=dh rl=x bi                          ; Y: the request word; pop its high byte
+    ea=BI ra=BASE rb=INDEX                  ; the EA's add into the address register
+    rl=2 ret                                ; both displacement bytes released; return to the routine (the post)
+
+; (qprobe round 10, Q18) base + index + d16 (mod 10, rm 0-3: [BW+IX+d16] and the other pairs):
+; `P . Y . PP DN .` / `P . Y . PP G N .` (the qprobe r8 ea-m80 runs): one word more than eaq16,
+; the request word on word 3 (after both displacement pops), the add, the release
+routine eaq16x
+    pop=dl                                  ; the ModR/M byte released (mra); pop the displacement's low byte
+    pop=dh                                  ; pop its high byte
+    rl=x bi                                 ; Y: the request word (the third word)
+    ea=BI ra=BASE rb=INDEX                  ; the EA's add into the address register
+    rl=2 ret                                ; both displacement bytes released; return to the routine (the post)
+
+
+; (qprobe round 22, the round-21 builder's decision 1) ea=s: the 0F page's hold heads, the EAC
+; word's call for TEST1 / CLR1 / SET1 / NOT1 mem,CL (spec 17 B2 / validation/v35s/qprobe/model_m.py
+; S1M_D8 / S1M_D16, the qprobe s1md8 / s1md16 / s1mdir runs): two words in every mode (mod 00
+; too), the displacement popped and not released (the routine's pop=rd word releases it, two
+; words behind the request word: `P . BP . . C Y . P DZ ...`); no register read, no post
+routine eas0 hold=1
+    open                                    ; OPEN: (qprobe round 22) no displacement: a word with no act
+    open ret                                ; OPEN: (qprobe round 22) a word with no act; return to the routine
+
+routine eas8 hold=1
+    pop=dl                                  ; pop the displacement byte (held: not released)
+    open ret                                ; OPEN: (qprobe round 22) a word with no act; return to the routine
+
+routine eas16 hold=1
+    pop=dl                                  ; pop the displacement's (the direct address's) low byte (held)
+    pop=dh ret                              ; pop its high byte (held); return to the routine

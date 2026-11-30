@@ -177,9 +177,10 @@ class SimSDRAM : public MemoryInterface
         return static_cast<uint16_t>(mData[addr]) | (static_cast<uint16_t>(mData[addr + 1]) << 8);
     }
 
-    // ch3 style: 16-bit read/write with byte enables
+    // ch3 style: 16-bit write with byte enables, 64-bit read (the burst of 4 from the
+    // 8-byte-aligned block, wrapped from the requested word, as rtl/sdram.sv)
     void UpdateChannelPulse16(int ch, int dly, uint32_t addr, uint8_t req, uint8_t rnw, uint8_t be, uint16_t din,
-                              uint16_t *dout, uint8_t *rdy)
+                              uint64_t *dout, uint8_t *rdy)
     {
         *rdy = 0;
         if (!PulseChannelUpdate(ch, dly, addr, req, rnw, be, din))
@@ -189,7 +190,15 @@ class SimSDRAM : public MemoryInterface
         const uint32_t a = c.addr & mMask & ~1u;
         if (c.rnw)
         {
-            *dout = ReadWord(a);
+            const uint32_t burstBase = a & ~7u;
+            const uint32_t startHalfword = (a >> 1) & 3;
+            uint64_t value = 0;
+            for (uint32_t beat = 0; beat < 4; beat++)
+            {
+                const uint32_t halfword = (startHalfword + beat) & 3;
+                value |= static_cast<uint64_t>(ReadWord(burstBase + halfword * 2)) << (beat * 16);
+            }
+            *dout = value;
         }
         else
         {

@@ -361,9 +361,6 @@ ControllerResult<MemoryRegion> SimController::ParseRegion(const std::string &nam
         {"SPRITE_RAM", MemoryRegion::SPRITE_RAM},
         {"SOUND_ROM", MemoryRegion::SOUND_ROM},
         {"SAMPLE_ROM", MemoryRegion::SAMPLE_ROM},
-        {"MCU_RAM", MemoryRegion::MCU_RAM},
-        {"MCU_ROM", MemoryRegion::MCU_ROM},
-        {"MCU_SHARED_RAM", MemoryRegion::MCU_SHARED_RAM},
         {"VRAM_A", MemoryRegion::VRAM_A},
         {"VRAM_B", MemoryRegion::VRAM_B},
     };
@@ -420,8 +417,8 @@ ControllerResult<EmptyResult> SimController::WriteMemory(const std::string &regi
 ControllerResult<std::vector<std::string>> SimController::ListRegions() const
 {
     return ControllerResult<std::vector<std::string>>::Success(
-        {"CPU_ROM", "SPRITE_ROM", "BG_A_ROM", "BG_B_ROM", "WORK_RAM", "SPRITE_RAM", "SOUND_ROM", "SAMPLE_ROM", "MCU_RAM",
-         "MCU_ROM", "MCU_SHARED_RAM", "VRAM_A", "VRAM_B"});
+        {"CPU_ROM", "SPRITE_ROM", "BG_A_ROM", "BG_B_ROM", "WORK_RAM", "SPRITE_RAM", "SOUND_ROM", "SAMPLE_ROM",
+         "VRAM_A", "VRAM_B"});
 }
 
 ControllerResult<EmptyResult> SimController::DebugLinkStart(uint32_t commsWordAddr)
@@ -504,8 +501,7 @@ ControllerResult<SignalListResult> SimController::ListSignals() const
     result.mSignals.push_back({"ss_paused", 1, "alias", "builtin"});
     result.mSignals.push_back({"ss_read", 1, "alias", "builtin"});
     result.mSignals.push_back({"ss_write", 1, "alias", "builtin"});
-    result.mSignals.push_back({"ss_v30_quiet", 1, "alias", "builtin"});
-    result.mSignals.push_back({"ss_v30_err", 1, "alias", "builtin"});
+    result.mSignals.push_back({"ss_v35_parked", 1, "alias", "builtin"});
     result.mSignals.push_back({"ss_stream_state", 32, "alias", "builtin"});
     result.mSignals.push_back({"ss_stream_chunk_index", 8, "alias", "builtin"});
     result.mSignals.push_back({"ss_stream_chunk_remaining", 32, "alias", "builtin"});
@@ -727,7 +723,10 @@ ControllerResult<EmptyResult> SimController::StartTrace(const std::string &filen
     if (!initResult.ok)
         return initResult;
 
-    gSimCore.StartTrace(filename.c_str(), depth);
+    if (filename.size() >= sizeof(gSimCore.mTraceFilename))
+        return ControllerResult<EmptyResult>::Failure("bad_request", "Trace filename too long");
+    if (!gSimCore.StartTrace(filename.c_str(), depth))
+        return ControllerResult<EmptyResult>::Failure("trace_failed", "Failed to start trace: " + filename);
     return ControllerResult<EmptyResult>::Success({});
 }
 
@@ -941,13 +940,9 @@ ControllerResult<SignalReadResult> SimController::ReadSignalValueBuiltin(const s
     {
         result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.ss_write;
     }
-    else if (signal == "ss_v30_quiet")
+    else if (signal == "ss_v35_parked")
     {
-        result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.v30_ss_quiet;
-    }
-    else if (signal == "ss_v30_err")
-    {
-        result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.v30__DOT__ss_err;
+        result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m72_inst.v35_ss_parked;
     }
     else if (signal == "ss_stream_state")
     {

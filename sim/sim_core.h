@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 #include <cstdint>
+#include <climits>
 #include <deque>
 
 #include "games.h"
@@ -31,9 +32,6 @@ enum class MemoryRegion : int
     SPRITE_RAM,
     SOUND_ROM,
     SAMPLE_ROM,
-    MCU_RAM,
-    MCU_ROM,
-    MCU_SHARED_RAM,
     VRAM_A,
     VRAM_B,
 
@@ -79,7 +77,7 @@ class SimCore
     bool mSimulationWpSet;
     int mSimulationWpAddr;
     bool mTraceActive;
-    char mTraceFilename[64];
+    char mTraceFilename[PATH_MAX];   // also the UI's edit buffer
     int mTraceDepth;
 
     // Constructor/Destructor
@@ -95,7 +93,8 @@ class SimCore
     void SetSignalWatchpointCallback(std::function<bool()> callback);
 
     // Trace control methods
-    void StartTrace(const char *filename, int depth = 1);
+    // false (and no trace started) if the filename doesn't fit mTraceFilename
+    bool StartTrace(const char *filename, int depth = 1);
     void StopTrace();
     bool IsTraceActive() const
     {

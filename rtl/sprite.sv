@@ -89,8 +89,9 @@ dualport_ram_unreg #(.WIDTHAD(9)) ram_h
     .clock_a(CLK_32M),
     .address_a(A[9:1]),
     .q_a(dout_h),
-    // CPU write deferred past DMA: the CPU is READY-stalled while ~TNSL, so
-    // gating on TNSL lands the write only once the DMA snapshot has completed.
+    // CPU writes are dropped while the DMA runs (~TNSL). Nothing holds the
+    // CPU off (the V35 has zero waits here); the games poll TNSL before
+    // writing. What the board does with a write during the DMA is unknown.
     .wren_a(MWR & BUFDBEN & TNSL),
     .data_a(DIN[15:8]),
 
@@ -106,7 +107,7 @@ dualport_ram_unreg #(.WIDTHAD(9)) ram_l
     .clock_a(CLK_32M),
     .address_a(A[9:1]),
     .q_a(dout_l),
-    .wren_a(MWR & BUFDBEN & TNSL),   // see ram_h: CPU write deferred past DMA
+    .wren_a(MWR & BUFDBEN & TNSL),   // see ram_h: CPU write dropped during DMA
     .data_a(DIN[7:0]),
 
     .clock_b(CLK_32M),

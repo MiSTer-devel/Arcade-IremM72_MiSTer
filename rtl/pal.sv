@@ -57,54 +57,31 @@ module address_translator
 );
 
     assign snd_latch1_wr = ~M_IO & wr & ( A[7:1] == 7'h00 ) & bytesel[0];
-    assign snd_latch2_wr = (board_cfg.m84) ? 1'b0 : ( ~M_IO & wr & ( A[7:1] == 7'h60 ) & bytesel[0]);
+    assign snd_latch2_wr = 1'b0; // M84: one sound latch
     
+    // The M84 board with the V35 (Ken-Go / Lightning Swords, Cosmic Cop / Gallop), MAME's kengo_map:
+    //   00000-7FFFF  CPU ROM (and FFFF0-FFFFF, the reset vector, from the same chips)
+    //   80000-83FFF  layer A tile RAM        84000-87FFF  layer B tile RAM
+    //   A0000-A0BFF  sprite palette          A8000-A8BFF  layer palette
+    //   B0000        raster interrupt line   BC000        sprite DMA start
+    //   C0000-C03FF  sprite RAM              E0000-E3FFF  work RAM
+    // The CPU ROM region is 512K: the MRA loads a 256K set twice, so FFFF0 reads the set's last
+    // bytes as the board's mirror does. board_cfg.memory_map is not decoded (one map).
     // Work RAM lives in block RAM (savestate-friendly, no SDRAM stall);
-    // SDRAM (ls245_en) only serves CPU ROM fetches now.
+    // SDRAM (ls245_en) only serves CPU ROM fetches.
     always_comb begin
         work_ram_memrq = 0;
+        writable = 0;
+        ls245_en = 0;
+        sdr_addr = 25'd0;
 
-        case (board_cfg.memory_map)
-        0: begin
-            casex (A[19:16])
-            4'b010x: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; work_ram_memrq = M_IO; end
-            4'b00xx: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[17:0]; end
-            4'b1111: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[17:0]; end
-            default: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; end
-            endcase
+        casex (A[19:16])
+        4'b1110: work_ram_memrq = M_IO;
+        4'b0xxx, 4'b1111: begin
+            ls245_en = DBEN & M_IO;
+            sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0];
         end
-        1: begin
-            casex (A[19:16])
-            4'b1010: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; work_ram_memrq = M_IO; end
-            4'b0xxx: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            4'b1111: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            default: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; end
-            endcase
-        end
-        2: begin
-            casex (A[19:16])
-            4'b100x: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; work_ram_memrq = M_IO; end
-            4'b0xxx: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            4'b1111: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            default: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; end
-            endcase
-        end
-
-        3,4: begin
-            casex (A[19:16])
-            4'b1110: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; work_ram_memrq = M_IO; end
-            4'b0xxx: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            4'b1111: begin ls245_en = DBEN & M_IO; writable = 0; sdr_addr = REGION_CPU_ROM.base_addr[24:0] | A[18:0]; end
-            default: begin ls245_en = 0; writable = 0; sdr_addr = 24'd0; end
-            endcase
-        end
-
-        default: begin
-            ls245_en = 0;
-            writable = 0;
-            sdr_addr = 0;
-        end
-
+        default: begin end
         endcase
     end
 
@@ -116,58 +93,13 @@ module address_translator
         sprite_palette_memrq = 0;
         sound_memrq = 0;
 
-        case (board_cfg.memory_map)
-        // M84 rtype2
-        3: begin
-            casex (A[19:12])
-            // 0xc0xxx
-            8'b1100_0000: sprite_memrq = 1;
-            // 0xc8xxx
-            8'b1100_1000: sprite_palette_memrq = 1;
-            // 0xd8xxx
-            8'b1101_1000: bg_palette_memrq = 1;
-            // 0xd0000 - 0xd3fff
-            8'b1101_00xx: bg_a_memrq = 1;
-            // 0xd4000 - 0xd7fff
-            8'b1101_01xx: bg_b_memrq = 1;
-            default: begin end// nothing
-            endcase
-        end
-        // M84 Hammerin' Harry
-        4: begin
-            casex (A[19:12])
-            // 0xc0xxx
-            8'b1100_0000: sprite_memrq = 1;
-            // 0xa0xxx
-            8'b1010_0000: sprite_palette_memrq = 1;
-            // 0xa8xxx
-            8'b1010_1000: bg_palette_memrq = 1;
-            // 0xd0000 - 0xd3fff
-            8'b1101_00xx: bg_a_memrq = 1;
-            // 0xd4000 - 0xd7fff
-            8'b1101_01xx: bg_b_memrq = 1;
-            default: begin end// nothing
-            endcase
-        end
-
-        // M72
-        default: begin
-            casex (A[19:12])
-            // 0xc0xxx
-            8'b1100_0000: sprite_memrq = 1;
-            // 0xc8xxx
-            8'b1100_1000: sprite_palette_memrq = 1;
-            // 0xccxxx
-            8'b1100_1100: bg_palette_memrq = 1;
-            // 0xd0000 - 0xd3fff
-            8'b1101_00xx: bg_a_memrq = 1;
-            // 0xd8000 - 0xdbfff
-            8'b1101_10xx: bg_b_memrq = 1;
-            // 0xexxxx
-            8'b1110_xxxx: sound_memrq = 1;
-            default: begin end// nothing
-            endcase
-        end
+        casex (A[19:12])
+        8'b1000_00xx: bg_a_memrq = 1;           // 0x80000 - 0x83fff
+        8'b1000_01xx: bg_b_memrq = 1;           // 0x84000 - 0x87fff
+        8'b1010_0000: sprite_palette_memrq = 1; // 0xa0xxx
+        8'b1010_1000: bg_palette_memrq = 1;     // 0xa8xxx
+        8'b1100_0000: sprite_memrq = 1;         // 0xc0xxx
+        default: begin end
         endcase
     end
 
@@ -176,25 +108,13 @@ module address_translator
         iset_data = 16'd0;
         iset = 2'b00;
 
-        // M84 (memory-mapped iset at 0xb0000). The word-aligned bus delivers
-        // both bytes in one access; iset carries the real byte-enables and
-        // iset_data the full 16-bit word (kna70h015 loads [7:0] and bit8).
-        if (board_cfg.m84) begin
-            if (M_IO & wr) begin
-                sprite_dma = (A == 20'hbc000) & bytesel[0];
-                if (A == 20'hb0000) begin
-                    iset = bytesel;
-                    iset_data = data;
-                end
-            end
-        end else begin
-            // M72: iset lives in the 16-bit IO word at 0x06.
-            if (!M_IO & wr) begin
-                sprite_dma = (A[7:1] == 7'h02) & bytesel[0];
-                if (A[7:1] == 7'h03) begin
-                    iset = bytesel;
-                    iset_data = data;
-                end
+        // Memory-mapped iset at 0xb0000. The bus is word-aligned: iset carries the byte enables
+        // and iset_data the 16-bit word (kna70h015 loads [7:0] and bit8).
+        if (M_IO & wr) begin
+            sprite_dma = (A == 20'hbc000) & bytesel[0];
+            if (A == 20'hb0000) begin
+                iset = bytesel;
+                iset_data = data;
             end
         end
     end

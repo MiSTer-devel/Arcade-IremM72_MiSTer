@@ -6,13 +6,8 @@
 // Directly loadable games (zips expected in ../roms, override with M72_ROM_DIR).
 enum Game : uint8_t
 {
-    GAME_DBREED = 0, // Dragon Breed (Japan, M72) - via releases MRA
-    GAME_HHARRY,     // Hammerin' Harry (World, M84) - hand-coded
-    GAME_HHARRYU,    // Hammerin' Harry (US, M84) - via releases MRA
-    GAME_HHARRYB,    // Hammerin' Harry (bootleg) - hand-coded
-    GAME_HHARRYB2,   // Hammerin' Harry (bootleg 2) - hand-coded
-    GAME_TESTBED,    // testroms/ testbed CPU ROMs on the hharryu board
-    GAME_RTYPE,      // R-Type (World, M72) - via releases MRA
+    GAME_KENGO = 0, // Ken-Go (World), secure V35 - via releases MRA
+    GAME_COSMCCOP,  // Cosmic Cop (World), plain V35 - via releases MRA
 
     N_GAMES,
 
@@ -33,7 +28,7 @@ enum RomRegion : uint8_t
     REGION_SPRITE,
     REGION_BG_A,
     REGION_BG_B,
-    REGION_MCU,
+    REGION_SECURE,
     REGION_SAMPLES,
     REGION_OFFSETS,
     REGION_PROTECT,

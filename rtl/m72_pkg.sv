@@ -30,7 +30,7 @@ package m72_pkg;
     parameter region_t REGION_SPRITE =  '{ base_addr:'h010_0000, reorder_64:1, bram_cs:5'b00000 };
     parameter region_t REGION_BG_A =    '{ base_addr:'h100_0000, reorder_64:0, bram_cs:5'b00000 };
     parameter region_t REGION_BG_B =    '{ base_addr:'h020_0000, reorder_64:0, bram_cs:5'b00000 };
-    parameter region_t REGION_MCU =     '{ base_addr:'h000_0000, reorder_64:0, bram_cs:5'b00001 };
+    parameter region_t REGION_SECURE =  '{ base_addr:'h000_0000, reorder_64:0, bram_cs:5'b00001 }; // V35 opcode table, 256 bytes
     parameter region_t REGION_SAMPLES = '{ base_addr:'h000_0000, reorder_64:0, bram_cs:5'b00010 };
     parameter region_t REGION_OFFSETS = '{ base_addr:'h000_0000, reorder_64:0, bram_cs:5'b00100 };
     parameter region_t REGION_PROTECT = '{ base_addr:'h000_0000, reorder_64:0, bram_cs:5'b01000 };
@@ -41,7 +41,7 @@ package m72_pkg;
         REGION_SPRITE,
         REGION_BG_A,
         REGION_BG_B,
-        REGION_MCU,
+        REGION_SECURE,
         REGION_SAMPLES,
         REGION_OFFSETS,
         REGION_PROTECT,
@@ -50,11 +50,14 @@ package m72_pkg;
 
     parameter region_t REGION_CPU_RAM = '{ 'h400000, 0, 5'b00000 };
 
+    // The MRA's board type byte. 35h is Ken-Go (secure V35, opcodes through the
+    // gunforce table the MRA loads into REGION_SECURE), 15h is Cosmic Cop (plain V35).
     typedef struct packed {
-        bit [2:0] reserved;
+        bit [1:0] reserved;
+        bit secure;            // V35 starts in secure mode (N/S low)
         bit m84;
-        bit main_mculatch;
-        bit [2:0] memory_map;
+        bit reserved2;         // was main_mculatch (M72 i8751 boards)
+        bit [2:0] memory_map;  // 5: kengo_map (the only one decoded, rtl/pal.sv)
     } board_cfg_t;
 
     typedef enum bit[1:0] {
@@ -64,11 +67,10 @@ package m72_pkg;
         VIDEO_60HZ = 2'd3
     } video_timing_t;
 
-    // Savestate section indices (ssbus chunk ids). R-Type scope: hardware the
-    // game doesn't use (MCU, samples, mailbox) has no section.
+    // Savestate section indices (ssbus chunk ids).
     parameter int SSIDX_GLOBAL        = 0;   // m72.v: sys_flags, CE counters, paused_v/h
     parameter int SSIDX_WORK_RAM      = 1;   // 64K x 16 CPU work RAM
-    parameter int SSIDX_V30           = 2;   // 228 x 16 v30_core ucore register file
+    parameter int SSIDX_V35           = 2;   // V35 state port, 118h x 16 (rtl/V35/v35_ss.sv)
     parameter int SSIDX_Z80           = 3;   // tv80_auto_ss via auto_save_adaptor2
     parameter int SSIDX_SOUND_RAM     = 4;   // 64KB Z80 program/work RAM
     parameter int SSIDX_SOUND_REGS    = 5;
@@ -83,14 +85,10 @@ package m72_pkg;
     parameter int SSIDX_PAL_BG        = 20;  // kna91h014 in board_b_d
     parameter int SSIDX_PAL_OBJ       = 21;  // kna91h014 in m72.v
     parameter int SSIDX_CRTC          = 22;  // kna70h015
-    parameter int SSIDX_PIC           = 23;  // m72_pic
-    parameter int SSIDX_JT51          = 24;  // jt51_auto_ss via auto_save_adaptor2
-    parameter int SSIDX_MCU_CPU       = 25;  // nu8051 core (linear SS window) + wrapper glue, rtl/mcu.sv
-    parameter int SSIDX_MCU_MAILBOX   = 26;  // dualport_mailbox 2Kx16 + int handshake
-    parameter int SSIDX_SAMPLE        = 27;  // sample_rom 18-bit playback pointer
-    parameter int SSIDX_MCU_EMU       = 28;  // mcu_emulator HLE runtime regs
-    parameter int SSIDX_VERSION       = 29;  // build stamp
-    parameter int SSIDX_COUNT         = 30;
+    parameter int SSIDX_JT51          = 23;  // jt51_auto_ss via auto_save_adaptor2
+    parameter int SSIDX_SAMPLE        = 24;  // sample_rom 18-bit playback pointer
+    parameter int SSIDX_VERSION       = 25;  // build stamp
+    parameter int SSIDX_COUNT         = 26;
 
     // DDR window for savestate slots: 4 slots x 4MB from this base
     // (save_state_data hardcodes index * 0x400000, length 0x400000)

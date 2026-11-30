@@ -74,7 +74,7 @@ module m72 #(
     input sdr_bg_rdy,
 
     output [24:0] sdr_cpu_addr,
-    input [15:0] sdr_cpu_dout,
+    input [63:0] sdr_cpu_dout,
     output [15:0] sdr_cpu_din,
     output sdr_cpu_req,
     output sdr_cpu_mem_rq,
@@ -104,12 +104,7 @@ module m72 #(
 
     input sprite_freeze,
 
-    input video_timing_t video_timing,
-
-    // Full V30 register file for the sim CPU window (zeros unless V30_BACKDOOR).
-    output [223:0] dbg_v30_regs,
-    // code_fetch flag latched with the last CPU SDRAM request (sim DebugLink).
-    output reg sdr_cpu_code
+    input video_timing_t video_timing
 );
 
 // Divide 32Mhz clock by 4 for pixel clock
@@ -125,26 +120,17 @@ reg        ss_glb_wr;
 reg [2:0]  ss_glb_addr;
 reg [63:0] ss_glb_data;
 
-// Pause acquisition. A savestate pause additionally requires the V30 BIU to
-// be bus-quiet (no cycle latent in the prefetch/EU pipeline) and the sprite
-// DMA idle (TNSL) so every RAM port the savestate hijacks is inert.
+// Pause acquisition. A savestate pause first parks the V35 (its state port: it runs to an
+// instruction boundary and freezes with its bus at rest) and waits for the sprite DMA to be idle
+// (TNSL), so every RAM port the savestate hijacks is inert. Once parked, no further CPU clock
+// enables are issued (ss_cpu_quiesce).
 wire pause_rq_any = pause_rq | ss_pause;
-// `ce_cpu` is registered, so a high value here is a CPU phase that the core
-// will consume on this same rising edge.  Do not latch `paused` merely because
-// the pre-edge BIU state is quiet: that pending phase can launch a new bus
-// cycle as the pause is acquired, leaving the saved core non-quiescent.  The
-// ss_cpu_quiesce gate below makes the following phase a bubble; acquisition
-// then succeeds once both the BIU and the registered CE are idle together.
-wire ss_quiesced = v30_ss_quiet & TNSL & ~ce_cpu;
-// Once the ucore exposes a bus-quiet boundary during a savestate request,
-// stop issuing CPU phases immediately.  Otherwise its prefetcher can launch
-// another cycle before `paused` is registered, and tight code-fetch loops may
-// never leave SS_BUS_QUIET asserted long enough to acquire the pause.
-wire ss_cpu_quiesce = ss_pause & v30_ss_quiet;
+wire ss_quiesced = v35_ss_parked & TNSL;
+wire ss_cpu_quiesce = ss_pause & v35_ss_parked;
 
 always @(posedge CLK_32M) begin
     if (pause_rq_any & ~paused) begin
-        if (~ls245_en & ~DBEN & ~mem_rq_active & (~ss_pause | ss_quiesced)) begin
+        if (~DBEN & (~ss_pause | ss_quiesced)) begin
             paused <= 1;
             paused_v <= V;
             paused_h <= H;
@@ -163,67 +149,44 @@ always @(posedge CLK_32M) begin
     end
 end
 
-reg ce_cpu, ce_mcu;
-
-// CE-freeze stall: withhold the CPU clock train while an SDRAM access is
-// outstanding. The new-request term covers the 1-clk gap between a request
-// being decoded and mem_rq_active going high, so the core never advances a
-// T-state mid-request. The CE train free-runs during reset (the v30_core
-// needs a running clock to execute its boot/reset-vector sequence); the core
-// itself is held in reset via reset_n.
-wire cpu_stall = mem_rq_active | cpu_new_sdr_req;
-
-// Steady-rate CPU clock with catch-up (ce_steady mechanism, as in the IGSPGM
-// core): a free-running reference counts the target 8MHz CPU clocks; the CPU
-// counter chases it whenever it is behind. SDRAM stalls therefore defer CPU
-// cycles instead of losing them, and the average CPU rate stays at exactly
-// 8MHz - the real board has no such stalls. The reference pauses with
-// `paused` so no backlog accumulates across the pause feature.
+// V35 clock enable: X1's rising edge, 16MHz (MASTER_CLOCK/2). The core divides it by 2 (PRC) for
+// its 8MHz CPU clock.
 //
-// THE COUNTER STILL ADVANCES TWO PER CPU CYCLE, and `ce_cpu` is still only
-// its EVEN phase, even though the de-muxed v30_core takes ONE clock enable
-// and CE_HALF is gone (2026-08-14).  The odd slot is now an idle fabric clock
-// rather than a second strobe, and it is deliberately kept: it is what holds
-// two `ce_cpu` pulses at least TWO fabric clocks apart, which is the premise
-// the ucore CE multicycle in Arcade-IremM72.sdc is derived from.  Collapsing
-// it to one count per CPU cycle would make the catch-up burst 32MHz and that
-// exception a lie.
-reg [1:0] ce_steady_div;
+// Steady-rate train with catch-up (as in the IGSPGM core): a free-running reference counts the
+// 16MHz X1 clocks the board would have given; the CPU's own count chases it whenever it is
+// behind, so an SDRAM ROM stall defers X1 clocks instead of losing them (the board's ROMs have no
+// such stall). While catching up `ce_cpu` is high on consecutive clocks; the V35 takes that, as
+// on M90. The reference stops with `paused`, so no backlog builds across a pause.
+//
+// Video waits are not modelled here: a tile write is held through the V35's READY pin (below), as
+// on the board, so the core keeps running its internal logic while the bus cycle stretches.
+//
+// `ce_cpu` itself is combinational, so a stall that starts on this clock (the strobe of a new ROM
+// read, rom_cache's tag check) withholds this clock's enable. The reference stops 1023 clocks
+// ahead rather than wrap, so a long stall loses time instead of corrupting the count.
+reg ce_steady_div;
 reg [9:0] ce_steady_count;
-reg [10:0] ce_cpu_count; // [0] selects the CE (0) / CE_HALF (1) phase
+reg [9:0] ce_cpu_count;
+
+wire ce_due = ~paused & ~ss_cpu_quiesce & (ce_cpu_count != ce_steady_count);
+wire ce_cpu = ce_due & ~cpu_stall;
 
 always @(posedge CLK_32M) begin
-    ce_cpu <= 0;
-    ce_mcu <= 0;
-
     if (~paused && ~ss_cpu_quiesce) begin
-        ce_steady_div <= ce_steady_div + 2'd1;
-        if (&ce_steady_div) ce_steady_count <= ce_steady_count + 10'd1;
-
-        if (~cpu_stall && ce_cpu_count[10:1] != ce_steady_count) begin
-            ce_cpu      <= ~ce_cpu_count[0];
-            // Tie the MCU CE to the V30 CE phase: the MCU advances (and stalls)
-            // in lockstep with the bursty catch-up V30, holding the shared-RAM
-            // protection handshake at a constant V30<->MCU phase relationship
-            // (the effect MAME gets from synchronize() on every MCU dpram write).
-            // NOT gated by reset_n: the nu8051 has a SYNCHRONOUS reset (min 24 CE
-            // ticks with RESET asserted), so ce_mcu must keep ticking during reset
-            // or the MCU never processes it. On power-up RESET is held past reset_n
-            // (via ~valid_rom during ROM load) so it reset anyway, but a reset-button
-            // reset asserts RESET only while reset_n is low - exactly when ce_mcu
-            // used to be 0 - leaving the MCU un-reset and protection games wedged.
-            ce_mcu      <= ~ce_cpu_count[0];
-            ce_cpu_count <= ce_cpu_count + 11'd1;
-        end
+        ce_steady_div <= ~ce_steady_div;
+        if (ce_steady_div && (ce_steady_count - ce_cpu_count) != 10'h3ff)
+            ce_steady_count <= ce_steady_count + 10'd1;
     end
+
+    if (ce_due & ~cpu_stall) ce_cpu_count <= ce_cpu_count + 10'd1;
 
     // GLOBAL savestate restore of the CE train. Only reachable while
     // ss-paused, so it can never collide with the ~paused arm above.
     if (ss_glb_wr) begin
         case (ss_glb_addr)
         3'd1: ce_steady_count <= ss_glb_data[9:0];
-        3'd2: ce_cpu_count <= ss_glb_data[10:0];
-        3'd3: ce_steady_div <= ss_glb_data[10:9];
+        3'd2: ce_cpu_count <= ss_glb_data[9:0];
+        3'd3: ce_steady_div <= ss_glb_data[9];
         default: ;
         endcase
     end
@@ -238,20 +201,19 @@ jtframe_frac_cen #(2) pixel_cen
     .cen({ce_pix_half, ce_pix})
 );
 
-// The nu8051 takes one CE per oscillator period (12 CE ticks per machine cycle
-// internally), so ce_mcu is the true 8MHz oscillator rate.  Rather than free-run
-// it from its own frac_cen, ce_mcu is tied to the V30 CE phase above so the MCU
-// bursts/stalls in lockstep with the (bursty catch-up) V30 - this holds the
-// shared-RAM protection handshake at a constant V30<->MCU phase, which a static
-// offset could not (the phase drifted with the V30's SDRAM catch-up).
-
 wire clock = CLK_32M;
 
-/* Global signals from schematics. Strobes come straight from the v30_bus
- * adapter now: reads are levels (T1-half..T4), writes are held during T3. The
- * bus is word-aligned (cpu_mem_addr[0]==0) with per-byte enables in cpu_be, so
- * the old word_shuffle / cpu_word_* realignment machinery is gone. */
-wire mem_rd, mem_wr_pending, mem_wr, io_rd, io_wr, code_fetch;
+/* Global signals from schematics, from the V35's pins (rtl/V35/v35.sv). The address is valid
+ * while a strobe is low; n_mreq is only asserted then. Reads and writes are levels for the
+ * strobe's length. The bus is presented word-aligned (cpu_mem_addr[0]==0) with per-byte enables
+ * in cpu_be: an odd byte is on D15-D8, and the V35 splits an odd-address word into two cycles. */
+wire        cpu_n_mreq, cpu_n_mstb, cpu_n_iostb, cpu_r_w, cpu_n_ube, cpu_n_bcyc;
+wire [19:0] cpu_addr;
+
+wire mem_rd = ~cpu_n_mreq & cpu_n_iostb & cpu_r_w;
+wire mem_wr = ~cpu_n_mreq & ~cpu_n_mstb & ~cpu_r_w;
+wire io_rd  = ~cpu_n_iostb & cpu_r_w;
+wire io_wr  = ~cpu_n_iostb & ~cpu_r_w;
 
 wire IOWR = io_wr; // IO Write
 wire IORD = io_rd; // IO Read
@@ -263,19 +225,16 @@ wire TNSL;
 
 wire m84 = board_cfg.m84;
 
-wire [19:0] cpu_mem_addr;   // word-aligned CPU address (bit0 == 0)
-wire [1:0]  cpu_be;         // [0]=low byte (A0==0), [1]=high byte (~UBE_N)
+wire [19:0] cpu_mem_addr = { cpu_addr[19:1], 1'b0 }; // word-aligned CPU address
+wire [1:0]  cpu_be = { ~cpu_n_ube, ~cpu_addr[0] };    // [0]=low byte (A0==0), [1]=high byte
 wire [15:0] cpu_dout;       // CPU write data
 reg  [15:0] cpu_din;        // read data muxed back to the core (combinational)
 
-reg cpu_mem_read_lat, cpu_mem_write_lat;
 reg hs_mem_read_lat, hs_mem_write_lat;
-wire cpu_mem_read = mem_rd | cpu_mem_read_lat;
-wire cpu_mem_write = mem_wr | cpu_mem_write_lat;
 wire hs_mem_read = hs_read_enable | hs_mem_read_lat;
 wire hs_mem_write = hs_write_enable | hs_mem_write_lat;
 
-reg [15:0] cpu_ram_rom_data;
+wire [15:0] cpu_ram_rom_data;
 wire [24:0] cpu_region_addr;
 wire cpu_region_writable;
 
@@ -287,22 +246,49 @@ wire sprite_palette_memrq;
 wire sound_memrq;
 wire work_ram_memrq;
 
-// V30 READY wait-states (authentic Tw, orthogonal to the SDRAM cpu_stall path).
-// Sprite: stall any CPU access to the buffer while DMA runs (~TNSL). Tile: the
-// per-layer bg_ready (from board_b_d) is low while a pending CPU tile write
-// awaits its SH window. mem_rd/mem_wr and the region decodes are stable across
-// the whole (now possibly Tw-extended) bus cycle, so the READY level is stable.
+// Tile RAM write wait. The games program WTC so 80000-9FFFF is "2 waits + READY" and PMC1 bit 7
+// so P17 is READY; board_b_d holds READY low until the addressed layer's write slot (bg_ready).
+// The V35 samples READY in the cycle's first wait, before a write's /MSTB falls, so the wait is
+// raised from the address phase: n_bcyc (upper address valid, whole cycle) and R/W low, with the
+// layer decoded here from A19-A14 (latched at /MREQ's fall). address_translator can't be used: it
+// sees the full address only while a strobe is low.
+//
+// There is no sprite RAM wait. The games give C0000-DFFFF zero waits (READY is ignored there) and
+// poll TNSL (port 02 bit 7) after starting the DMA before they write sprite RAM.
 wire bg_ready;
-wire sprite_wait = sprite_memrq & ~TNSL & (mem_rd | mem_wr_pending);
-wire v30_ready   = ~sprite_wait & bg_ready;
+wire tile_wr_cycle = ~cpu_n_bcyc & ~cpu_r_w & (cpu_addr[19:15] == 5'b10000);
+wire tile_wr_wait_a = tile_wr_cycle & ~cpu_addr[14];   // 80000-83FFF
+wire tile_wr_wait_b = tile_wr_cycle &  cpu_addr[14];   // 84000-87FFF
 
-reg mem_rq_active = 0;
-assign sdr_cpu_mem_rq = mem_rq_active;
+// CPU ROM: the V35 reads it through rom_cache (SDRAM ch3, 64-bit line fills). The CPU is held
+// (no X1 clock) from the clock a ROM read's strobe falls until its line is in the cache: one
+// clock on a hit, the fill on a miss. The catch-up repays it. ROM is never written.
+wire cpu_rom_read = MRD & ls245_en;
+wire cpu_rom_ready;
+wire cpu_stall = ~cpu_rom_ready;
 
-// A CPU SDRAM access is being decoded this cycle (mem_rq not yet asserted).
-// Feeds cpu_stall so the core is frozen across the 1-clk request-detect gap.
-wire cpu_new_sdr_req = ls245_en &&
-    ((mem_rd & ~cpu_mem_read_lat) || (mem_wr & ~cpu_mem_write_lat));
+rom_cache rom_cache(
+    .clk(CLK_32M),
+    .ce(1'b1),
+    .reset(~reset_n),
+
+    .clk_ram(CLK_96M),
+
+    .sdr_addr(sdr_cpu_addr),
+    .sdr_data(sdr_cpu_dout),
+    .sdr_req(sdr_cpu_req),
+    .sdr_rdy(sdr_cpu_rdy),
+
+    .flush(ss_paused),
+    .read(cpu_rom_read),
+    .rom_word_addr({1'b0, cpu_region_addr[18:1]}),
+    .rom_data(cpu_ram_rom_data),
+    .rom_ready(cpu_rom_ready)
+);
+
+assign sdr_cpu_din = 16'd0;
+assign sdr_cpu_wr_sel = 2'b00;
+assign sdr_cpu_mem_rq = 1'b0;
 
 reg b_d_dout_valid_lat, obj_pal_dout_valid_lat, sound_dout_valid_lat, sprite_dout_valid_lat;
 reg work_ram_dout_valid_lat;
@@ -317,8 +303,6 @@ begin
         sprite_dout_valid_lat <= 0;
         work_ram_dout_valid_lat <= 0;
     end else begin
-        cpu_mem_read_lat <= mem_rd;
-        cpu_mem_write_lat <= mem_wr;
         hs_mem_read_lat <= hs_read_enable;
         hs_mem_write_lat <= hs_write_enable;
 
@@ -327,42 +311,6 @@ begin
         sound_dout_valid_lat <= sound_dout_valid;
         sprite_dout_valid_lat <= sprite_dout_valid;
         work_ram_dout_valid_lat <= work_ram_dout_valid;
-    end
-end
-
-reg sdr_cpu_rq, sdr_cpu_ack, sdr_cpu_rq2;
-
-always_ff @(posedge CLK_96M) begin
-    sdr_cpu_req <= 0;
-    if (sdr_cpu_rdy) sdr_cpu_ack <= sdr_cpu_rq;
-    if (sdr_cpu_rq != sdr_cpu_rq2) begin
-        sdr_cpu_req <= 1;
-        sdr_cpu_rq2 <= sdr_cpu_rq;
-    end
-end
-
-// SDRAM ch3 serves CPU ROM fetches only; work RAM (and the hiscore path
-// into it) lives in block RAM below.
-always_ff @(posedge CLK_32M or negedge reset_n) begin
-    if (!reset_n) begin
-        mem_rq_active <= 0;
-    end else begin
-        if (!mem_rq_active) begin
-            if (ls245_en && ((mem_rd & ~cpu_mem_read_lat) || (mem_wr & ~cpu_mem_write_lat))) begin // sdram request
-                sdr_cpu_wr_sel <= 2'b00;
-                sdr_cpu_addr <= cpu_region_addr;
-                sdr_cpu_code <= code_fetch;
-                if (cpu_mem_write & cpu_region_writable ) begin
-                    sdr_cpu_wr_sel <= cpu_be;
-                    sdr_cpu_din <= cpu_dout;
-                end
-                sdr_cpu_rq <= ~sdr_cpu_rq;
-                mem_rq_active <= 1;
-              end
-        end else if (sdr_cpu_rq == sdr_cpu_ack) begin
-            cpu_ram_rom_data <= sdr_cpu_dout;
-            mem_rq_active <= 0;
-        end
     end
 end
 
@@ -433,8 +381,8 @@ end
 //
 // ssbus fabric: memory_stream (in save_state_data) gathers/scatters chunk
 // data between the DDR slot window and the per-section slaves below.  The
-// controller FSM quiesces the core via the pause mechanism (plus V30
-// bus-quiet and sprite-DMA-idle terms), then hands the streamer the bus.
+// controller FSM quiesces the core via the pause mechanism (plus the V35
+// park and sprite-DMA-idle terms), then hands the streamer the bus.
 
 reg ss_write /* verilator public_flat_rd */ = 0;
 reg ss_read /* verilator public_flat_rd */ = 0;
@@ -490,7 +438,7 @@ reg ss_restore_done;   // 1-clk pulse late in the drain: adapters reset to idle
 reg ss_restore_hold;   // restore start -> full unpause: gates layer replay
 reg [2:0] ss_counter;
 
-wire v30_ss_quiet /* verilator public_flat_rd */;
+wire v35_ss_parked /* verilator public_flat_rd */;
 wire ss_paused = ss_pause & paused;
 
 always_comb begin
@@ -561,8 +509,8 @@ always_ff @(posedge CLK_32M) begin
             end
         end
 
-        // Drain the V30 SS write staging (and ssbus mux latency) before CE
-        // can resume, and reset the bus adapters to idle.
+        // Drain the V35 state-port writes (and ssbus mux latency) before the
+        // V35 is unparked.
         SST_RESTORE_DRAIN: begin
             ss_counter <= ss_counter + 3'd1;
             if (ss_counter == 3'd5) ss_restore_done <= 1;
@@ -583,8 +531,8 @@ always_ff @(posedge CLK_32M) begin
             case (ssb[SSIDX_GLOBAL].addr[2:0])
             3'd0: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {56'd0, sys_flags});
             3'd1: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, ce_steady_count});
-            3'd2: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {53'd0, ce_cpu_count});
-            3'd3: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {53'd0, ce_steady_div, paused_v});
+            3'd2: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, ce_cpu_count});
+            3'd3: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, ce_steady_div, paused_v});
             default: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, paused_h});
             endcase
         end else if (ssb[SSIDX_GLOBAL].write) begin
@@ -641,7 +589,6 @@ always_comb begin
     else if (sound_dout_valid_lat) d16 = sound_dout;
     else if (sprite_dout_valid_lat) d16 = sprite_dout;
     else if (work_ram_dout_valid_lat) d16 = work_ram_dout;
-    else if (cpu_mem_addr[19:16] == 4'hb) d16 = cpu_shared_ram_dout;
     else d16 = cpu_ram_rom_data;
 
     case (cpu_mem_addr[7:1])
@@ -654,41 +601,97 @@ always_comb begin
     cpu_din = (IORD | IOWR) ? io16 : d16;
 end
 
-v30_bus #(.SS_IDX(SSIDX_V30)) v30(
+// V35 state port (the SSIDX_V35 section, below). It is requested for the whole savestate (the
+// controller's ss_pause); the V35 runs to an instruction boundary and parks. Its resume is a
+// fixed number of clocks after ss_req falls, counted on ce, at a save as at a restore.
+wire        v35_ss_req = ss_pause;
+reg  [9:0]  v35_ss_addr;
+reg  [15:0] v35_ss_din;
+reg         v35_ss_we, v35_ss_rd;
+wire [15:0] v35_ss_dout;
+wire        v35_ss_valid;
+reg         v35_ss_pending;
+
+// Interrupts: the V35's own controller. INTP0 is the vblank, INTP2 the raster line (iset at
+// B0000); MAME's kengo_scanline_interrupt. The board has no uPD71059 and nothing on INT.
+V35 v35(
     .clk(CLK_32M),
     .ce(ce_cpu),
-    .reset(~reset_n),
-    .ready(v30_ready),
+    .n_reset(reset_n),
 
-    .ssbus(ssb[SSIDX_V30]),
-    .ss_restore_done(ss_restore_done),
-    .ss_quiet(v30_ss_quiet),
+    .addr(cpu_addr),
+    .r_w(cpu_r_w),
+    .n_ube(cpu_n_ube),
+    .n_iostb(cpu_n_iostb),
+    .n_mreq(cpu_n_mreq),
+    .n_mstb(cpu_n_mstb),
+    .n_bcyc(cpu_n_bcyc),
 
-    .cpu_addr(cpu_mem_addr),
-    .cpu_be(cpu_be),
-    .cpu_dout(cpu_dout),
-    .cpu_din(cpu_din),
+    .ready(bg_ready),
+    .n_poll(1'b1),
 
-    .mem_rd(mem_rd),
-    .io_rd(io_rd),
-    .mem_wr_pending(mem_wr_pending),
-    .mem_wr(mem_wr),
-    .io_wr(io_wr),
-    .code_fetch(code_fetch),
+    .dout(cpu_dout),
+    .din(cpu_din),
 
-    .int_req(int_req),
-    .int_vector(int_vector),
-    .int_ack(int_ack),
+    .intreq(1'b0),
+    .n_intak(),
+    .n_intp0(~VBLK),
+    // INTP1: probably TNSL (on M72 the sprite DMA's end raises IRQ1), not confirmed for the V35
+    // board. Both games mask it (EXIC1=47h) and point its vector at their empty handler.
+    .n_intp1(1'b1),
+    .n_intp2(~HINT),
+    .nmi(1'b0),
 
-    .dbg_regs(dbg_v30_regs)
+    .turbo(1'b0),
+
+    .secure(board_cfg.secure),
+    .secure_wr(bram_wr & bram_cs[0]),
+    .secure_addr(bram_addr[7:0]),
+    .secure_byte(bram_data),
+
+    .ss_req(v35_ss_req),
+    .ss_parked(v35_ss_parked),
+    .ss_addr(v35_ss_addr),
+    .ss_din(v35_ss_din),
+    .ss_we(v35_ss_we),
+    .ss_rd(v35_ss_rd),
+    .ss_dout(v35_ss_dout),
+    .ss_valid(v35_ss_valid)
 );
 
-// The write address is valid before MWR reaches T3.  Include the pending
-// memory-write phase in the memory/IO address selection so the PAL can decode
-// a wait-generating tile/sprite target in time for the ucore's READY sample;
-// the translator's rd/wr inputs remain gated by the real bus strobes, so no
-// device commits a write during this early decode phase.
-wire m_io = MRD | MWR | mem_wr_pending;
+// V35: the core's state port, 118h words (000h the format, 001h-023h the shift path, 080h-0FFh
+// the register RAM, 100h-117h the SFR bytes and pin keepers; the rest read 0 and ignore
+// writes). A read is answered when ss_valid comes back, four clocks after ss_rd; a write is
+// acked at once. (From Arcade-IremM90's m90.sv.)
+localparam int V35_SS_WORDS = 'h118;
+
+always_ff @(posedge CLK_32M) begin
+    ssb[SSIDX_V35].setup(SSIDX_V35, V35_SS_WORDS, 1);
+    v35_ss_we <= 0;
+    v35_ss_rd <= 0;
+
+    if (ssb[SSIDX_V35].access(SSIDX_V35)) begin
+        if (ssb[SSIDX_V35].write) begin
+            v35_ss_addr <= ssb[SSIDX_V35].addr[9:0];
+            v35_ss_din <= ssb[SSIDX_V35].data[15:0];
+            v35_ss_we <= 1;
+            ssb[SSIDX_V35].write_ack(SSIDX_V35);
+        end else if (ssb[SSIDX_V35].read) begin
+            if (~v35_ss_pending) begin
+                v35_ss_addr <= ssb[SSIDX_V35].addr[9:0];
+                v35_ss_rd <= 1;
+                v35_ss_pending <= 1;
+            end else if (v35_ss_valid) begin
+                ssb[SSIDX_V35].read_response(SSIDX_V35, {48'd0, v35_ss_dout});
+            end
+        end
+    end else begin
+        v35_ss_pending <= 0;
+    end
+end
+
+// The decode takes the full address only during a memory strobe; an I/O cycle decodes A7-A0.
+wire m_io = MRD | MWR;
 wire sprite_dma;
 wire [1:0] iset;
 wire [15:0] iset_data;
@@ -720,30 +723,6 @@ address_translator address_translator(
 
     .snd_latch1_wr(snd_latch1_wr),
     .snd_latch2_wr(snd_latch2_wr)
-);
-
-wire int_req, int_ack;
-wire [7:0] int_vector;
-
-m72_pic #(.SS_IDX(SSIDX_PIC)) m72_pic(
-    .clk(CLK_32M),
-    .ce(ce_cpu),
-    .reset(~reset_n),
-
-    .cs((IORD | IOWR) & ~cpu_mem_addr[7] & cpu_mem_addr[6]), // 0x40-0x43
-    .wr(IOWR & cpu_be[0]),
-    .rd(0),
-    .a0(cpu_mem_addr[1]),
-
-    .din(cpu_dout[7:0]),
-
-    .int_req(int_req),
-    .int_vector(int_vector),
-    .int_ack(int_ack),
-
-    .intp({5'd0, HINT, 1'b0, VBLK}),
-
-    .ssbus(ssb[SSIDX_PIC])
 );
 
 wire [8:0] VE, V;
@@ -810,7 +789,8 @@ board_b_d board_b_d(
 
     .MRD(MRD),
     .MWR(MWR),
-    .MWR_WAIT(mem_wr_pending),
+    .WRA_WAIT(tile_wr_wait_a),
+    .WRB_WAIT(tile_wr_wait_b),
     .IORD(IORD),
     .IOWR(IOWR),
 
@@ -1000,358 +980,20 @@ sprite sprite(
 );
 
 
-wire [15:0] cpu_shared_ram_dout;
-wire [11:0] mcu_ram_addr;
-wire [7:0] mcu_ram_din;
-wire [7:0] mcu_ram_dout;
-wire mcu_ram_we;
-wire mcu_ram_int;
-wire mcu_ram_cs;
-wire [7:0] mcu_sample_out;
-
-dualport_mailbox_2kx16 #(.SS_IDX(SSIDX_MCU_MAILBOX)) mcu_shared_ram(
-    .reset(~reset_n),
-    .clk_l(CLK_32M),
-    .addr_l(cpu_mem_addr[11:1]),
-    .cs_l(1'b1),
-    .din_l(cpu_dout),
-    .dout_l(cpu_shared_ram_dout),
-    .we_l((cpu_mem_addr[19:16] == 4'hb && MWR) ? cpu_be : 2'b00),
-    .int_l(),
-
-    .clk_r(CLK_32M),
-    .cs_r(mcu_ram_cs),
-    .addr_r(mcu_ram_addr[11:0]),
-    .din_r(mcu_ram_dout),
-    .dout_r(mcu_ram_din),
-    .we_r(mcu_ram_we),
-    .int_r(mcu_ram_int),
-
-    .ssbus(ssb[SSIDX_MCU_MAILBOX])
-);
-
-`ifdef VERILATOR
-//============================================================================
-// SIM-ONLY debug instrumentation: V30 <-> MCU mailbox handshake and the
-// i8751's own interrupt state.  Verilator only; synthesis never sees it.
-//
-// Written while chasing Ninja Spirit's sampled audio dying a few seconds into
-// play.  It turned out the mailbox is innocent - the V30 rings byte 0xffe once
-// per frame, forever, and the MCU acks every one - and the MCU was killing
-// itself: a lost timer-0 overflow (nu8051_seq.sv, the bit-destination write-
-// back) stretched its watchdog period from 18.3 ms to 98.8 ms, six V30
-// doorbells piled up inside one window, and the firmware took its fatal-halt
-// path.  The taps below are what made that visible, and are worth keeping:
-// doorbell/ack rates, the mailbox handshake bits, the firmware's own IRAM
-// watchdog bytes, and an mcu_events.log of every relevant edge.
-//============================================================================
-reg [31:0] dbg_tick /* verilator public_flat */ = 0;
-always @(posedge CLK_32M) dbg_tick <= dbg_tick + 1;
-
-wire dbg_ring_lvl = (cpu_mem_addr[19:16] == 4'hb) && MWR && cpu_be[0] &&
-                    (cpu_mem_addr[11:1] == 11'h7ff);
-wire dbg_bwr_lvl  = (cpu_mem_addr[19:16] == 4'hb) && MWR;
-wire dbg_ack_lvl  = mcu_ram_cs && ~mcu_ram_we && (mcu_ram_addr[11:1] == 11'h7ff);
-
-reg dbg_ring_q = 0, dbg_bwr_q = 0, dbg_ack_q = 0;
-always @(posedge CLK_32M) begin
-    dbg_ring_q <= dbg_ring_lvl;
-    dbg_bwr_q  <= dbg_bwr_lvl;
-    dbg_ack_q  <= dbg_ack_lvl;
-end
-wire dbg_ring_edge = dbg_ring_lvl & ~dbg_ring_q;
-wire dbg_bwr_edge  = dbg_bwr_lvl  & ~dbg_bwr_q;
-
-// counters
-reg [31:0] dbg_ring_cnt      /* verilator public_flat */ = 0;  // V30 doorbell writes
-reg [31:0] dbg_ring_lost_cnt /* verilator public_flat */ = 0;  // ...that found int_r pending
-reg [31:0] dbg_ack_cnt       /* verilator public_flat */ = 0;  // MCU reads of word 0xffe
-reg [31:0] dbg_mcu_wr_cnt    /* verilator public_flat */ = 0;  // MCU writes to shared RAM
-reg [31:0] dbg_mcu_rd_cnt    /* verilator public_flat */ = 0;  // MCU reads of shared RAM
-reg [31:0] dbg_v30_bwr_cnt   /* verilator public_flat */ = 0;  // V30 writes to 0xb0000 page
-reg [31:0] dbg_smpinc_cnt    /* verilator public_flat */ = 0;  // sample bytes fetched
-reg [31:0] dbg_mculatch_cnt  /* verilator public_flat */ = 0;  // z80 -> MCU latch writes
-reg [31:0] dbg_last_ring_t   /* verilator public_flat */ = 0;  // dbg_tick of last doorbell
-reg [31:0] dbg_last_ack_t    /* verilator public_flat */ = 0;  // dbg_tick of last MCU ack
-reg [31:0] dbg_max_ring_gap  /* verilator public_flat */ = 0;  // worst doorbell interval
-reg [31:0] dbg_max_ack_gap   /* verilator public_flat */ = 0;  // worst ack interval
-reg [15:0] dbg_last_ring_dat /* verilator public_flat */ = 0;  // data of last doorbell write
-reg  [7:0] dbg_int_r_state   /* verilator public_flat */ = 0;  // {rq,ack} snapshot
-reg [31:0] dbg_int_r_hi_cnt  /* verilator public_flat */ = 0;  // cycles int_r asserted
-
-// Every counter below is zeroed when a save state finishes restoring, so a
-// scripted run measures only what happened after the state load.
-wire dbg_rst = ss_restore_done;
-
-always @(posedge CLK_32M) begin
-    dbg_int_r_state <= { 6'd0, mcu_shared_ram.int_r_rq, mcu_shared_ram.int_r_ack };
-    if (mcu_ram_int) dbg_int_r_hi_cnt <= dbg_int_r_hi_cnt + 1;
-
-    if (dbg_ring_edge) begin
-        dbg_ring_cnt      <= dbg_ring_cnt + 1;
-        dbg_last_ring_dat <= cpu_dout;
-        dbg_last_ring_t   <= dbg_tick;
-        if (dbg_tick - dbg_last_ring_t > dbg_max_ring_gap)
-            dbg_max_ring_gap <= dbg_tick - dbg_last_ring_t;
-        if (mcu_ram_int) dbg_ring_lost_cnt <= dbg_ring_lost_cnt + 1;
-    end
-    if (dbg_bwr_edge) dbg_v30_bwr_cnt <= dbg_v30_bwr_cnt + 1;
-    if (dbg_ack_lvl) begin
-        dbg_ack_cnt    <= dbg_ack_cnt + 1;
-        dbg_last_ack_t <= dbg_tick;
-        if (dbg_tick - dbg_last_ack_t > dbg_max_ack_gap)
-            dbg_max_ack_gap <= dbg_tick - dbg_last_ack_t;
-    end
-    if (mcu_ram_cs &&  mcu_ram_we) dbg_mcu_wr_cnt <= dbg_mcu_wr_cnt + 1;
-    if (mcu_ram_cs && ~mcu_ram_we) dbg_mcu_rd_cnt <= dbg_mcu_rd_cnt + 1;
-    if (mcu_sample_inc)            dbg_smpinc_cnt <= dbg_smpinc_cnt + 1;
-    if (mculatch_en)               dbg_mculatch_cnt <= dbg_mculatch_cnt + 1;
-
-    if (dbg_rst) begin
-        dbg_ring_cnt <= 0; dbg_ring_lost_cnt <= 0; dbg_ack_cnt <= 0;
-        dbg_mcu_wr_cnt <= 0; dbg_mcu_rd_cnt <= 0; dbg_v30_bwr_cnt <= 0;
-        dbg_smpinc_cnt <= 0; dbg_mculatch_cnt <= 0; dbg_int_r_hi_cnt <= 0;
-        dbg_last_ring_t <= dbg_tick; dbg_last_ack_t <= dbg_tick;
-        dbg_max_ring_gap <= 0; dbg_max_ack_gap <= 0;
-    end
-end
-
-// Firmware landmark counters, so ISR entries can be compared against the
-// doorbells that are supposed to cause them.
-reg [15:0] dbg_mcu_pc_q = 0;
-reg [31:0] dbg_int0_cnt   /* verilator public_flat */ = 0;  // 0x04e9 INT0 ISR
-reg [31:0] dbg_int1_cnt   /* verilator public_flat */ = 0;  // 0x0563 INT1 ISR
-reg [31:0] dbg_t0_cnt     /* verilator public_flat */ = 0;  // 0x0501 timer-0 ISR
-reg [31:0] dbg_t0_early   /* verilator public_flat */ = 0;  // 0x055c early exit (5C!=0)
-reg [31:0] dbg_t0_clr_cnt /* verilator public_flat */ = 0;  // 0x054d MOV 5Dh,#0
-reg [31:0] dbg_t0_kill_cnt/* verilator public_flat */ = 0;  // 0x054a MOV 44h,#80
-reg [31:0] dbg_t0_inc_cnt /* verilator public_flat */ = 0;  // 0x0531 INC 44h
-reg [31:0] dbg_halt_cnt2  /* verilator public_flat */ = 0;  // 0x0316 fatal entry
-
-always @(posedge CLK_32M) begin
-    if (ce_mcu) begin
-        dbg_mcu_pc_q <= dbg_mcu_pc;
-        if (dbg_mcu_pc != dbg_mcu_pc_q) begin
-            case (dbg_mcu_pc)
-            16'h04e9: dbg_int0_cnt    <= dbg_int0_cnt + 1;
-            16'h0563: dbg_int1_cnt    <= dbg_int1_cnt + 1;
-            16'h0501: dbg_t0_cnt      <= dbg_t0_cnt + 1;
-            16'h055c: dbg_t0_early    <= dbg_t0_early + 1;
-            16'h054d: dbg_t0_clr_cnt  <= dbg_t0_clr_cnt + 1;
-            16'h054a: dbg_t0_kill_cnt <= dbg_t0_kill_cnt + 1;
-            16'h0531: dbg_t0_inc_cnt  <= dbg_t0_inc_cnt + 1;
-            16'h0316: dbg_halt_cnt2   <= dbg_halt_cnt2 + 1;
-            default: ;
-            endcase
-        end
-    end
-    if (dbg_rst) begin
-        dbg_int0_cnt <= 0; dbg_int1_cnt <= 0; dbg_t0_cnt <= 0; dbg_t0_early <= 0;
-        dbg_t0_clr_cnt <= 0; dbg_t0_kill_cnt <= 0; dbg_t0_inc_cnt <= 0;
-        dbg_halt_cnt2 <= 0;
-    end
-end
-
-// ------------------------------------------------------------------
-// Event log.  Verilator writes mcu_events.log next to the sim binary; the
-// scripts in sim/ parse it.  Everything that matters to the V30 <-> MCU
-// handshake gets a line, timestamped in CLK_32M ticks.
-// ------------------------------------------------------------------
-wire       dbg_iram_we    = mcu.nu8051.u_iram.p_en & mcu.nu8051.u_iram.p_we;
-wire [7:0] dbg_iram_wa    = mcu.nu8051.u_iram.p_addr;
-wire [7:0] dbg_iram_wd    = mcu.nu8051.u_iram.p_wdata;
-reg        dbg_int_r_q    = 0;
-reg        dbg_mcu_int_q  = 0;
-// nu8051 interrupt/timer taps
-wire       dbg_irq_ack  = mcu.nu8051.irq_ack;
-wire [2:0] dbg_irq_src  = mcu.nu8051.irq_ack_src;
-wire       dbg_irq_prio = mcu.nu8051.irq_ack_prio;
-wire [7:0] dbg_tcon /* verilator public_flat_rd */ = mcu.nu8051.tcon_q;
-wire [7:0] dbg_tl0  /* verilator public_flat_rd */ = mcu.nu8051.u_timer.tl0_r;
-wire [7:0] dbg_th0  /* verilator public_flat_rd */ = mcu.nu8051.u_timer.th0_r;
-wire [7:0] dbg_ie   /* verilator public_flat_rd */ = mcu.nu8051.u_irq.ie_r;
-reg  [7:0] dbg_tcon_q = 0;
-reg  [7:0] dbg_ie_q   = 0;
-
-integer dbg_log = 0;
-initial dbg_log = $fopen("mcu_events.log", "w");
-// A wedged MCU spins on MOVX @DPTR,A at ~30k writes a frame, so the log is
-// capped rather than left to eat the disk.  DBG_LOG_MAX lines is minutes of
-// healthy play and still catches the wedge that follows a failure.
-localparam int DBG_LOG_MAX = 400000;
-reg [31:0] dbg_log_lines = 0;
-wire dbg_logging = (dbg_log != 0) && (dbg_log_lines < DBG_LOG_MAX);
-wire dbg_evt = dbg_rst | dbg_ring_edge | (dbg_ack_lvl & ~dbg_ack_q)
-             | (mcu_ram_cs & mcu_ram_we & (mcu_ram_addr[11:2] == 10'h3ff))
-             | (mcu_ram_int != dbg_int_r_q) | dbg_irq_ack
-             | (dbg_tcon != dbg_tcon_q) | (dbg_ie != dbg_ie_q)
-             | (dbg_iram_we & ((dbg_iram_wa == 8'h44) | (dbg_iram_wa == 8'h45) |
-                               (dbg_iram_wa == 8'h5b) | (dbg_iram_wa == 8'h5c) |
-                               (dbg_iram_wa == 8'h5d)));
-
-always @(posedge CLK_32M) begin
-    dbg_int_r_q <= mcu_ram_int;
-    dbg_tcon_q  <= dbg_tcon;
-    dbg_ie_q    <= dbg_ie;
-    if (dbg_logging) begin
-        if (dbg_evt) dbg_log_lines <= dbg_log_lines + 1;
-        if (dbg_rst)
-            $fwrite(dbg_log, "%0d RESTORE\n", dbg_tick);
-        if (dbg_ring_edge)
-            $fwrite(dbg_log, "%0d RING data=%04x be=%b v30pc=%05x\n",
-                    dbg_tick, cpu_dout, cpu_be, dbg_v30_pc);
-        if (dbg_ack_lvl & ~dbg_ack_q)
-            $fwrite(dbg_log, "%0d MCURD addr=%03x\n", dbg_tick, mcu_ram_addr);
-        if (mcu_ram_cs & mcu_ram_we & (mcu_ram_addr[11:2] == 10'h3ff))
-            $fwrite(dbg_log, "%0d MCUWR addr=%03x data=%02x\n",
-                    dbg_tick, mcu_ram_addr, mcu_ram_dout);
-        if (mcu_ram_int != dbg_int_r_q)
-            $fwrite(dbg_log, "%0d INT0=%0d\n", dbg_tick, mcu_ram_int);
-        if (dbg_irq_ack)
-            $fwrite(dbg_log, "%0d IRQACK src=%0d prio=%0d tcon=%02x ie=%02x\n",
-                    dbg_tick, dbg_irq_src, dbg_irq_prio, dbg_tcon, dbg_ie);
-        if (dbg_tcon != dbg_tcon_q)
-            $fwrite(dbg_log, "%0d TCON %02x->%02x tl0=%02x th0=%02x mcupc=%04x\n",
-                    dbg_tick, dbg_tcon_q, dbg_tcon, dbg_tl0, dbg_th0, dbg_mcu_pc);
-        if (dbg_ie != dbg_ie_q)
-            $fwrite(dbg_log, "%0d IE %02x->%02x mcupc=%04x\n",
-                    dbg_tick, dbg_ie_q, dbg_ie, dbg_mcu_pc);
-        if (dbg_iram_we && (dbg_iram_wa == 8'h44 || dbg_iram_wa == 8'h45 ||
-                            dbg_iram_wa == 8'h5b || dbg_iram_wa == 8'h5c ||
-                            dbg_iram_wa == 8'h5d))
-            $fwrite(dbg_log, "%0d IRAM[%02x]=%02x mcupc=%04x\n",
-                    dbg_tick, dbg_iram_wa, dbg_iram_wd, dbg_mcu_pc);
-    end
-end
-
-// The i8751 firmware's watchdog, straight out of the PROM:
-//   INT0 ISR  (0x04e9): reads mailbox bytes CFFE/CFFF, then INC 5Dh
-//   timer-0   (0x0526): 5D==1 -> MOV 44h,#00; 5D==0 or 2 -> INC 44h;
-//                       5D>=3 -> MOV 44h,#80h
-//   main loop (0x030f): 44h >= 0x1e -> fatal halt at 0x0316 (TR0 off, EA off,
-//                       AJMP 0x31d forever) - no more samples, no protection.
-// So three doorbells inside one timer-0 period kill the MCU instantly.  Latch
-// everything about the first time 5D reaches 3.
-wire [7:0] dbg_iram_5d /* verilator public_flat_rd */ = mcu.nu8051.u_iram.mem['h5d];
-wire [7:0] dbg_iram_44 /* verilator public_flat_rd */ = mcu.nu8051.u_iram.mem['h44];
-reg  [7:0] dbg_5d_max  /* verilator public_flat */ = 0;
-reg        dbg_trip    /* verilator public_flat */ = 0;
-reg [31:0] dbg_trip_tick /* verilator public_flat */ = 0;
-reg [31:0] dbg_trip_ring_cnt /* verilator public_flat */ = 0;
-
-// last four doorbell rings and MCU acks, frozen once the trip fires
-reg [31:0] dbg_ring_t0 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_t1 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_t2 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_t3 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_pc0 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_pc1 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_pc2 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ring_pc3 /* verilator public_flat */ = 0;
-reg [31:0] dbg_ack_t0  /* verilator public_flat */ = 0;
-reg [31:0] dbg_ack_t1  /* verilator public_flat */ = 0;
-reg [31:0] dbg_ack_t2  /* verilator public_flat */ = 0;
-reg [31:0] dbg_ack_t3  /* verilator public_flat */ = 0;
-
-wire [31:0] dbg_v30_pc = { 4'd0, dbg_v30_regs[159:144] } * 32'd16 +
-                         { 16'd0, dbg_v30_regs[207:192] };
-
-always @(posedge CLK_32M) begin
-    if (dbg_iram_5d > dbg_5d_max) dbg_5d_max <= dbg_iram_5d;
-    if (!dbg_trip) begin
-        if (dbg_ring_edge) begin
-            dbg_ring_t3 <= dbg_ring_t2; dbg_ring_t2 <= dbg_ring_t1;
-            dbg_ring_t1 <= dbg_ring_t0; dbg_ring_t0 <= dbg_tick;
-            dbg_ring_pc3 <= dbg_ring_pc2; dbg_ring_pc2 <= dbg_ring_pc1;
-            dbg_ring_pc1 <= dbg_ring_pc0; dbg_ring_pc0 <= dbg_v30_pc;
-        end
-        if (dbg_ack_lvl && !dbg_ack_q) begin
-            dbg_ack_t3 <= dbg_ack_t2; dbg_ack_t2 <= dbg_ack_t1;
-            dbg_ack_t1 <= dbg_ack_t0; dbg_ack_t0 <= dbg_tick;
-        end
-        if (dbg_iram_5d >= 8'd3) begin
-            dbg_trip          <= 1'b1;
-            dbg_trip_tick     <= dbg_tick;
-            dbg_trip_ring_cnt <= dbg_ring_cnt;
-        end
-    end
-    if (dbg_rst) begin
-        dbg_trip <= 0; dbg_trip_tick <= 0; dbg_trip_ring_cnt <= 0; dbg_5d_max <= 0;
-        dbg_ring_t0 <= 0; dbg_ring_t1 <= 0; dbg_ring_t2 <= 0; dbg_ring_t3 <= 0;
-        dbg_ring_pc0 <= 0; dbg_ring_pc1 <= 0; dbg_ring_pc2 <= 0; dbg_ring_pc3 <= 0;
-        dbg_ack_t0 <= 0; dbg_ack_t1 <= 0; dbg_ack_t2 <= 0; dbg_ack_t3 <= 0;
-    end
-end
-
-// MCU program counter, and a sticky record of the fatal-halt window.
-wire [15:0] dbg_mcu_pc /* verilator public_flat_rd */ = mcu.nu8051.u_seq.pc;
-reg  [15:0] dbg_mcu_pc_min /* verilator public_flat */ = 16'hffff;
-reg  [15:0] dbg_mcu_pc_max /* verilator public_flat */ = 0;
-reg [31:0] dbg_mcu_halt_cnt /* verilator public_flat */ = 0;
-always @(posedge CLK_32M) begin
-    if (ce_mcu) begin
-        if (dbg_mcu_pc < dbg_mcu_pc_min) dbg_mcu_pc_min <= dbg_mcu_pc;
-        if (dbg_mcu_pc > dbg_mcu_pc_max) dbg_mcu_pc_max <= dbg_mcu_pc;
-        if (dbg_mcu_pc >= 16'h031d && dbg_mcu_pc <= 16'h0320)
-            dbg_mcu_halt_cnt <= dbg_mcu_halt_cnt + 1;
-    end
-    if (dbg_rst) begin
-        dbg_mcu_pc_min <= 16'hffff; dbg_mcu_pc_max <= 0; dbg_mcu_halt_cnt <= 0;
-    end
-end
-`endif
-
-wire [7:0] mculatch_data = board_cfg.main_mculatch ? cpu_dout[7:0] : snd_io_data;
-wire mculatch_en = board_cfg.main_mculatch ? ( IOWR && cpu_mem_addr[7:1] == 7'h60 && cpu_be[0] ) : ( snd_io_req && snd_io_addr == 8'h82 );
-
-mcu #(.SS_IDX(SSIDX_MCU_CPU), .SS_IDX_EMU(SSIDX_MCU_EMU)) mcu(
-    .CLK_32M(CLK_32M),
-    .ce_8m(ce_mcu),
-    .reset(~reset_n),
-
-    .ext_ram_addr(mcu_ram_addr),
-    .ext_ram_din(mcu_ram_din),
-    .ext_ram_dout(mcu_ram_dout),
-    .ext_ram_cs(mcu_ram_cs),
-    .ext_ram_we(mcu_ram_we),
-    .ext_ram_int(mcu_ram_int),
-
-    .z80_din(mculatch_data),
-    .z80_latch_en(mculatch_en),
-
-    .sample_out(mcu_sample_out),
-
-    .sample_addr_wr(mcu_sample_addr_wr),
-    .sample_addr(mcu_sample_addr),
-    .sample_inc(mcu_sample_inc),
-    .sample_rom_data(sample_rom_data),
-
-
-    .clk_bram(clk_bram),
-    .bram_wr(bram_wr),
-    .bram_data(bram_data),
-    .bram_addr(bram_addr),
-    .bram_prom_cs(bram_cs[0]),
-    .bram_offsets_cs(bram_cs[2]),
-    .bram_protect_cs(bram_cs[3]),
-
-    .ssbus(ssb[SSIDX_MCU_CPU]),
-    .ssbus_emu(ssb[SSIDX_MCU_EMU])
-);
-
-wire [1:0] z80_sample_addr_wr, mcu_sample_addr_wr;
-wire [15:0] z80_sample_addr, mcu_sample_addr;
+// M84: the Z80 drives the sample ROM and the DAC directly.
+wire [1:0] z80_sample_addr_wr;
+wire [15:0] z80_sample_addr;
 wire [7:0] sample_rom_data;
 wire [7:0] z80_sample_out;
-wire z80_sample_inc, mcu_sample_inc;
+wire z80_sample_inc;
 
 sample_rom #(.SS_IDX(SSIDX_SAMPLE)) sample_rom(
     .clk(CLK_32M),
-    .sample_addr_in(m84 ? z80_sample_addr : mcu_sample_addr),
-    .sample_addr_wr(m84 ? z80_sample_addr_wr : mcu_sample_addr_wr),
+    .sample_addr_in(z80_sample_addr),
+    .sample_addr_wr(z80_sample_addr_wr),
 
     .sample_data(sample_rom_data),
-    .sample_inc(m84 ? z80_sample_inc : mcu_sample_inc),
+    .sample_inc(z80_sample_inc),
     
     .clk_bram(clk_bram),
     .bram_wr(bram_wr),
@@ -1362,27 +1004,20 @@ sample_rom #(.SS_IDX(SSIDX_SAMPLE)) sample_rom(
     .ssbus(ssb[SSIDX_SAMPLE])
 );
 
-// Sample DAC.  The MCU (port 1) / M84 Z80 sample port is an unsigned code
-// centred on 8'h80, so `- 8'h80` makes it signed.  Boards with no sample DAC
-// fitted -- R-Type is the only supported set -- load no sample region, yet
-// those ports still idle at a non-silent code: the 8051's port 1 resets to
-// 8'hFF, which becomes a full-scale +127 and lands on the output as a constant
-// DC through samples_lpf.  Hold the DAC at the silence code unless a sample
-// region was actually downloaded.  (`samples_present` is a load-time constant
-// written in the clk_bram domain and read here, exactly like `mcu_emulator`'s
-// `active`; it settles long before the core leaves reset.  Like `rom.sv`'s own
-// `stage = BOARD_CFG`, it relies on power-on initialisation - MiSTer reloads
-// the bitstream when a different MRA is selected, so each ROM load starts from
-// a fresh configuration.)
+// Sample DAC.  The Z80's sample port is an unsigned code centred on 8'h80,
+// so `- 8'h80` makes it signed.  Hold the DAC at the silence code unless a
+// sample region was actually downloaded.  (`samples_present` is a load-time
+// constant written in the clk_bram domain; it settles long before the core
+// leaves reset, and relies on power-on initialisation - MiSTer reloads the
+// bitstream when a different MRA is selected.)
 reg samples_present = 0;
 always @(posedge clk_bram) if (bram_wr & bram_cs[1]) samples_present <= 1;
 
-wire [7:0] sample_dac = samples_present ? ( m84 ? z80_sample_out : mcu_sample_out )
-                                        : 8'h80;
-wire [7:0] signed_mcu_sample = sample_dac - 8'h80;
+wire [7:0] sample_dac = samples_present ? z80_sample_out : 8'h80;
+wire [7:0] signed_sample = sample_dac - 8'h80;
 reg [2:0] ce_filter_counter = 0;
 wire ce_filter = &ce_filter_counter;
-reg [15:0] filtered_mcu_sample;
+reg [15:0] filtered_sample;
 reg [15:0] filtered_ym_audio;
 
 // 3.5Khz 2nd order low pass filter with additional 10dB attenuation
@@ -1401,9 +1036,9 @@ IIR_filter #( .use_params(1), .stereo(0), .coeff_x(0.00004185087102461337 * 0.31
 	.cy1(),
 	.cy2(),
 
-	.input_l({signed_mcu_sample[7:0], 8'd0}),
+	.input_l({signed_sample[7:0], 8'd0}),
     .input_r(),
-	.output_l(filtered_mcu_sample),
+	.output_l(filtered_sample),
     .output_r()
 );
 
@@ -1439,9 +1074,9 @@ always @(posedge CLK_32M) begin
     ce_filter_counter <= ce_filter_counter + 3'd1;
   
     if (en_audio_filters)
-        audio_out <= {filtered_ym_audio[15], filtered_ym_audio[15:0]} + {filtered_mcu_sample[15], filtered_mcu_sample[15:0]};
+        audio_out <= {filtered_ym_audio[15], filtered_ym_audio[15:0]} + {filtered_sample[15], filtered_sample[15:0]};
     else
-        audio_out <= {ym_audio[15], ym_audio[15:0]} + {{signed_mcu_sample[7], signed_mcu_sample[7:0], 8'd0}};
+        audio_out <= {ym_audio[15], ym_audio[15:0]} + {{signed_sample[7], signed_sample[7:0], 8'd0}};
 end
 
 endmodule

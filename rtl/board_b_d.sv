@@ -37,7 +37,8 @@ module board_b_d (
 
     input MRD,
     input MWR,
-    input MWR_WAIT,
+    input WRA_WAIT,    // a write cycle to layer A/B from its address phase (READY timing)
+    input WRB_WAIT,
     input IORD,
     input IOWR,
     input a_memrq,
@@ -87,8 +88,6 @@ import m72_pkg::*;
 // Didn't implement WAIT signal
 wire WRA = MWR & a_memrq;
 wire WRB = MWR & b_memrq;
-wire WRA_WAIT = MWR_WAIT & a_memrq;
-wire WRB_WAIT = MWR_WAIT & b_memrq;
 wire RDA = MRD & a_memrq;
 wire RDB = MRD & b_memrq;
 

@@ -56,7 +56,7 @@ module sim_top(
     // SDRAM ch3: cpu r/w, muxed with rom download, 16-bit
     output     [24:0] sdr_ch3_addr,
     output     [15:0] sdr_ch3_din,
-    input      [15:0] sdr_ch3_dout,
+    input      [63:0] sdr_ch3_dout,
     output      [1:0] sdr_ch3_be,
     output            sdr_ch3_rnw,
     output            sdr_ch3_req,
@@ -94,8 +94,8 @@ module sim_top(
     output     [15:0] dbg_cpu_cs,
     output     [15:0] dbg_cpu_ip,
     output      [7:0] dbg_cpu_opcode,
-    output    [223:0] dbg_cpu_regs,      // full V30 register file (V30_BACKDOOR)
-    output            dbg_sdr_cpu_code,  // last CPU SDRAM access was a prefetch
+    output    [223:0] dbg_cpu_regs,      // V35 register file, V30-style packing (below)
+    output            dbg_sdr_cpu_code,  // always 0: the V35 adapter has no fetch flag
 
     // debug/config toggles (mirrors the OSD debug page, all default-on)
     input             en_layer_a,
@@ -128,7 +128,8 @@ wire sdr_rom_req;
 
 wire sdr_rom_write = ioctl_download && (ioctl_index == 0);
 
-wire [15:0] sdr_cpu_dout, sdr_cpu_din;
+wire [63:0] sdr_cpu_dout;
+wire [15:0] sdr_cpu_din;
 wire [24:0] sdr_cpu_addr;
 wire sdr_cpu_req;
 wire [1:0] sdr_cpu_wr_sel;
@@ -187,15 +188,32 @@ assign ddr_host.busy = ddr_busy;
 // Core
 ///////////////////////////////////////////////////////////////////////
 
-wire [223:0] dbg_v30_regs;
-wire         dbg_sdr_cpu_code_w;
+// V35 registers, packed as the V30 debug vector the harness reads (sim_controller.cpp,
+// V30RegField): {psw,ip,ds,ss,cs,es,di,si,bp,sp,bx,dx,cx,ax}, in NEC names
+// {PSW,PC,DS0,SS,PS,DS1,IY,IX,BP,SP,BW,DW,CW,AW}. The general registers are the current bank's
+// words of the register RAM (PSW.RB; AW at word 0Fh down to IY at 08h, rtl/V35/v35_regram.sv);
+// PC is the opcode's linear address (ir_addr_c) less PS*16.
+wire [15:0] v35_psw = m72_inst.v35.core.eu.psw;
+wire [15:0] v35_ps  = m72_inst.v35.core.eu.ps;
+wire [15:0] v35_ss  = m72_inst.v35.core.eu.ss;
+wire [15:0] v35_ds0 = m72_inst.v35.core.eu.ds0;
+wire [15:0] v35_ds1 = m72_inst.v35.core.eu.ds1;
+wire [19:0] v35_lin = m72_inst.v35.core.ir_addr_c;
+wire [2:0]  v35_rb  = v35_psw[14:12];
 
-// dbg_v30_regs packing: {psw,ip,ds,ss,cs,es,di,si,bp,sp,bx,dx,cx,ax}
-assign dbg_cpu_regs = dbg_v30_regs;
-assign dbg_cpu_cs = dbg_v30_regs[159:144];
-assign dbg_cpu_ip = dbg_v30_regs[207:192];
-assign dbg_cpu_opcode = 8'd0;              // opcode export dropped with the VHDL core
-assign dbg_sdr_cpu_code = dbg_sdr_cpu_code_w;
+function automatic [15:0] v35_reg(input [3:0] slot);
+    v35_reg = { m72_inst.v35.core.regram.ao[{v35_rb, slot}], m72_inst.v35.core.regram.ae[{v35_rb, slot}] };
+endfunction
+
+wire [15:0] v35_pc = 16'(v35_lin - {v35_ps, 4'd0});
+
+assign dbg_cpu_regs = { v35_psw, v35_pc, v35_ds0, v35_ss, v35_ps, v35_ds1,
+                        v35_reg(4'h8), v35_reg(4'h9), v35_reg(4'ha), v35_reg(4'hb),
+                        v35_reg(4'hc), v35_reg(4'hd), v35_reg(4'he), v35_reg(4'hf) };
+assign dbg_cpu_cs = v35_ps;
+assign dbg_cpu_ip = v35_pc;
+assign dbg_cpu_opcode = 8'd0;
+assign dbg_sdr_cpu_code = 1'b0;
 
 m72 #(.SS_VERSION(`SIM_SS_VERSION)) m72_inst(
     .CLK_32M(clk_32m),
@@ -265,9 +283,6 @@ m72 #(.SS_VERSION(`SIM_SS_VERSION)) m72_inst(
     .ss_do_save(ss_do_save),
     .ss_do_restore(ss_do_restore),
     .ss_state_out(ss_state_out),
-
-    .dbg_v30_regs(dbg_v30_regs),
-    .sdr_cpu_code(dbg_sdr_cpu_code_w),
 
     .en_layer_a(en_layer_a),
     .en_layer_b(en_layer_b),
