@@ -11,8 +11,9 @@ module jt51_timer #(
     input        [CW-1:0] start_value,
     input                 load,
     input                 clr_flag,
+    input                 enable,
     output reg            flag,
-    output reg            overflow,
+    output                overflow,
     input                 auto_ss_rd,
     input                 auto_ss_wr,
     input        [  31:0] auto_ss_data_in,
@@ -32,6 +33,9 @@ module jt51_timer #(
   reg [CW-1:0] cnt, next;
   reg [3:0] free_cnt, free_next;
   reg free_ov;
+  reg cnt_ov;
+
+  assign overflow = cnt_ov && load;
 
   always @(posedge clk, posedge rst)
     if (rst) flag <= 1'b0;
@@ -45,20 +49,20 @@ module jt51_timer #(
       endcase
     end else  /*if(cen)*/ begin
       if (clr_flag) flag <= 1'b0;
-      else if (cen && zero && load && overflow) flag <= 1'b1;
+      else if (cen && zero && load && cnt_ov && enable) flag <= 1'b1;
     end
 
   always @(*) begin
     {free_ov, free_next} = {1'b0, free_cnt} + 1'b1;
     /* verilator lint_off WIDTH */
-    {overflow, next}     = {1'b0, cnt} + (FREE_EN ? free_ov : 1'b1);
+    {cnt_ov, next}       = {1'b0, cnt} + (FREE_EN ? free_ov : 1'b1);
     /* verilator lint_on WIDTH */
   end
 
   always @(posedge clk) begin
     if (cen && zero) begin : counter
       last_load <= load;
-      if ((load && !last_load) || overflow) begin
+      if ((load && !last_load) || cnt_ov) begin
         cnt <= start_value;
       end else if (last_load) cnt <= next;
     end
@@ -162,7 +166,7 @@ module jt51_timers (
   genvar auto_ss_idx;
 
 
-  assign irq_n = ~((flag_A & enable_irq_A) | (flag_B & enable_irq_B));
+  assign irq_n = ~(flag_A | flag_B);
 
   jt51_timer #(
       .CW(10)
@@ -174,6 +178,7 @@ module jt51_timers (
       .start_value            (value_A),
       .load                   (load_A),
       .clr_flag               (clr_flag_A),
+      .enable                 (enable_irq_A),
       .flag                   (flag_A),
       .overflow               (overflow_A),
       .auto_ss_rd             (auto_ss_rd),
@@ -198,6 +203,7 @@ module jt51_timers (
       .start_value            (value_B),
       .load                   (load_B),
       .clr_flag               (clr_flag_B),
+      .enable                 (enable_irq_B),
       .flag                   (flag_B),
       .overflow               (),
       .auto_ss_rd             (auto_ss_rd),
@@ -2258,9 +2264,9 @@ module jt51_eg (
     output logic        auto_ss_ack
 
 );
-  assign auto_ss_ack = auto_ss_local_ack | auto_ss_u_egpadding_ack | auto_ss_u_eg1sh_ack | auto_ss_u_eg2sh_ack | auto_ss_u_aroffsh_ack | auto_ss_u_konsh_ack | auto_ss_u_cntsh_ack | auto_ss_u_statesh_ack;
+  assign auto_ss_ack = auto_ss_local_ack | auto_ss_u_egpadding_ack | auto_ss_u_eg1sh_ack | auto_ss_u_eg2sh_ack | auto_ss_u_keyonvis_ack | auto_ss_u_konsh_ack | auto_ss_u_cntsh_ack | auto_ss_u_statesh_ack;
 
-  assign auto_ss_data_out = auto_ss_local_data_out | auto_ss_u_egpadding_data_out | auto_ss_u_eg1sh_data_out | auto_ss_u_eg2sh_data_out | auto_ss_u_aroffsh_data_out | auto_ss_u_konsh_data_out | auto_ss_u_cntsh_data_out | auto_ss_u_statesh_data_out;
+  assign auto_ss_data_out = auto_ss_local_data_out | auto_ss_u_egpadding_data_out | auto_ss_u_eg1sh_data_out | auto_ss_u_eg2sh_data_out | auto_ss_u_keyonvis_data_out | auto_ss_u_konsh_data_out | auto_ss_u_cntsh_data_out | auto_ss_u_statesh_data_out;
 
   logic        auto_ss_local_ack;
 
@@ -2278,9 +2284,9 @@ module jt51_eg (
 
   wire  [31:0] auto_ss_u_konsh_data_out;
 
-  wire         auto_ss_u_aroffsh_ack;
+  wire         auto_ss_u_keyonvis_ack;
 
-  wire  [31:0] auto_ss_u_aroffsh_data_out;
+  wire  [31:0] auto_ss_u_keyonvis_data_out;
 
   wire         auto_ss_u_eg2sh_ack;
 
@@ -2365,7 +2371,7 @@ module jt51_eg (
 
   always @(*) begin : pre_rate_calc
     kshift_III   = keycode_III >> ~ks_III;
-    pre_rate_III = {1'b0, cfg_III, 1'b0} + {2'b0, kshift_III};
+    pre_rate_III = cfg_III == 5'd0 ? 7'd0 : {1'b0, cfg_III, 1'b0} + {2'b0, kshift_III};
   end
 
 
@@ -2385,28 +2391,27 @@ module jt51_eg (
           2'd3: step_idx = 8'b11101110;  // 6
         endcase
     end else begin
-      if (rate_V[5:2] == 4'd0 && state_in_V != ATTACK)
-        step_idx = 8'b11111110;  // limit slowest decay rate_IV
-      else
-        case (rate_V[1:0])
-          2'd0: step_idx = 8'b10101010;  // 4
-          2'd1: step_idx = 8'b11101010;  // 5
-          2'd2: step_idx = 8'b11101110;  // 6
-          2'd3: step_idx = 8'b11111110;  // 7
-        endcase
+      case (rate_V[1:0])
+        2'd0: step_idx = 8'b10101010;  // 4
+        2'd1: step_idx = 8'b11101010;  // 5
+        2'd2: step_idx = 8'b11101110;  // 6
+        2'd3: step_idx = 8'b11111110;  // 7
+      endcase
     end
-    // a rate_IV of zero keeps the level still
-    step_V = rate_V[5:2] == 4'd0 ? 1'b0 : step_idx[cnt_V];
+    // Silicon captures of AR/D1R/D2R at effective RATE 2 and 3 show progress;
+    // effective RATE 0 remains inhibited outside release.
+    step_V = rate_V == 6'd0 ? 1'b0 : step_idx[cnt_V];
   end
 
 
 
-  wire ar_off_VI;
+  wire keyon_now_VI;
+  wire ar_off_VI = keyon_now_VI && (rate_VI[5:1] == 5'h1f);
 
   always @(posedge clk) begin
     if (cen) begin
       // I
-      if (d1l_I == 4'd15) d1level_II <= 5'h10;  // 48dB
+      if (d1l_I == 4'd15) d1level_II <= 5'h1f;
       else d1level_II <= {1'b0, d1l_I};
     end
     if (auto_ss_wr && device_match) begin
@@ -2426,7 +2431,7 @@ module jt51_eg (
   wire       keyon_last_II;
   wire       keyon_now_II = !keyon_last_II && keyon_II;
   wire       keyoff_now_II = keyon_last_II && !keyon_II;
-  wire       ar_off_II = keyon_now_II && (arate_II == 5'h1f);
+
   wire [1:0] state_II;
 
   always @(posedge clk) begin
@@ -2534,18 +2539,18 @@ module jt51_eg (
         endcase
       else
         case (rate_IV[5:2])
-          4'h0: cnt_V <= eg_cnt[14:12];
-          4'h1: cnt_V <= eg_cnt[13:11];
-          4'h2: cnt_V <= eg_cnt[12:10];
-          4'h3: cnt_V <= eg_cnt[11:9];
-          4'h4: cnt_V <= eg_cnt[10:8];
-          4'h5: cnt_V <= eg_cnt[9:7];
-          4'h6: cnt_V <= eg_cnt[8:6];
-          4'h7: cnt_V <= eg_cnt[7:5];
-          4'h8: cnt_V <= eg_cnt[6:4];
-          4'h9: cnt_V <= eg_cnt[5:3];
-          4'ha: cnt_V <= eg_cnt[4:2];
-          4'hb: cnt_V <= eg_cnt[3:1];
+          4'h0: cnt_V <= eg_cnt[13:11];
+          4'h1: cnt_V <= eg_cnt[12:10];
+          4'h2: cnt_V <= eg_cnt[11:9];
+          4'h3: cnt_V <= eg_cnt[10:8];
+          4'h4: cnt_V <= eg_cnt[9:7];
+          4'h5: cnt_V <= eg_cnt[8:6];
+          4'h6: cnt_V <= eg_cnt[7:5];
+          4'h7: cnt_V <= eg_cnt[6:4];
+          4'h8: cnt_V <= eg_cnt[5:3];
+          4'h9: cnt_V <= eg_cnt[4:2];
+          4'ha: cnt_V <= eg_cnt[3:1];
+          4'hb: cnt_V <= eg_cnt[2:0];
           default: cnt_V <= eg_cnt[2:0];
         endcase
     end
@@ -2612,9 +2617,11 @@ module jt51_eg (
     if (cen) begin
       if (ar_off_VI) eg_VII <= 10'd0;
       else if (state_in_VI == ATTACK) begin
-        if (sum_up && eg_VI != 10'd0)
-          if (rate_VI[5:1] == 5'hf) eg_VII <= 10'd0;
-          else eg_VII <= ar_result_VI;
+        // Physical held-key probes at effective AR62/63 show a plateau. The
+        // instant-key-on path above remains higher priority, while the
+        // existing fast-step logic continues to handle rates 60/61.
+        if (rate_VI[5:1] == 5'h1f) eg_VII <= eg_VI;
+        else if (sum_up && eg_VI != 10'd0) eg_VII <= ar_result_VI;
         else eg_VII <= eg_VI;
       end else begin : DECAY_SUM
         if (sum_up) begin
@@ -2624,7 +2631,7 @@ module jt51_eg (
               4'b1101: eg_VII <= eg_VI + {7'd0, step_VI, ~step_VI, 1'b0};  // 13
               4'b1110: eg_VII <= eg_VI + {6'd0, step_VI, ~step_VI, 2'b0};  // 14
               4'b1111: eg_VII <= eg_VI + 10'd8;  // 15
-              default: eg_VII <= eg_VI + {8'd0, step_VI, 1'b0};
+              default: eg_VII <= eg_VI + {9'd0, step_VI};
             endcase
           else eg_VII <= 10'h3FF;
         end else eg_VII <= eg_VI;
@@ -2779,20 +2786,20 @@ module jt51_eg (
   jt51_sh #(
       .width (1),
       .stages(4)
-  ) u_aroffsh (
+  ) u_keyonvis (
       .rst                    (rst),
       .clk                    (clk),
       .cen                    (cen),
-      .din                    (ar_off_II),
-      .drop                   (ar_off_VI),
+      .din                    (keyon_now_II),
+      .drop                   (keyon_now_VI),
       .auto_ss_rd             (auto_ss_rd),
       .auto_ss_wr             (auto_ss_wr),
       .auto_ss_data_in        (auto_ss_data_in),
       .auto_ss_device_idx     (auto_ss_device_idx),
       .auto_ss_state_idx      (auto_ss_state_idx),
       .auto_ss_base_device_idx(auto_ss_base_device_idx + 4),
-      .auto_ss_data_out       (auto_ss_u_aroffsh_data_out),
-      .auto_ss_ack            (auto_ss_u_aroffsh_ack)
+      .auto_ss_data_out       (auto_ss_u_keyonvis_data_out),
+      .auto_ss_ack            (auto_ss_u_keyonvis_ack)
 
   );
 
@@ -3694,7 +3701,7 @@ module jt51_noise (
         end
       endcase
     end else if (op31_no && cen) begin
-      mix <= {mix_sgn, eg[9:2] ^ {8{out}}, {3{mix_sgn}}};
+      mix <= (&eg) ? 12'd0 : {mix_sgn, eg[9:2] ^ {8{out}}, {3{mix_sgn}}};
     end
   end
   always_comb begin
@@ -3830,6 +3837,7 @@ module jt51_acc (
     input                    rst,
     input                    clk,
     input                    cen,
+    input             [ 4:0] cycles,
     input                    m1_enters,
     input                    m2_enters,
     input                    c1_enters,
@@ -3854,19 +3862,7 @@ module jt51_acc (
     output logic             auto_ss_ack
 
 );
-  assign auto_ss_ack      = auto_ss_local_ack | auto_ss_u_acc_ack;
-
-  assign auto_ss_data_out = auto_ss_local_data_out | auto_ss_u_acc_data_out;
-
-  logic        auto_ss_local_ack;
-
-  logic [31:0] auto_ss_local_data_out;
-
-  wire         auto_ss_u_acc_ack;
-
-  wire  [31:0] auto_ss_u_acc_data_out;
-
-  wire         device_match = (auto_ss_device_idx == auto_ss_base_device_idx);
+  wire device_match = (auto_ss_device_idx == auto_ss_base_device_idx);
 
   genvar auto_ss_idx;
 
@@ -3893,60 +3889,56 @@ module jt51_acc (
 
   wire ren = rl_I[1];
   wire len = rl_I[0];
-  reg signed [18:0] pre_left, pre_right;
-  wire signed [15:0] total;
-  wire signed [18:0] total_ex = {{3{total[15]}}, total};
+  reg signed [17:0] pre_left, pre_right;
+  reg signed [15:0] left_hold, right_hold;
+  wire signed [17:0] add_left, add_right;
+  assign add_left  = len && sum_en ? {{4{op_val[13]}}, op_val} : 18'sd0;
+  assign add_right = ren && sum_en ? {{4{op_val[13]}}, op_val} : 18'sd0;
 
-  reg                sum_all;
-
-  wire               rst_sum = c2_enters;
-  //wire rst_sum = c1_enters;
-  //wire rst_sum = m1_enters;
-  //wire rst_sum = m2_enters;
-
-  // 16-bit clamp
   function signed [15:0] lim16;
-    input signed [18:0] din;
-    lim16 = din[18:16] == {3{din[15]}} ? din[15:0] : {din[18], {15{~din[18]}}};
+    input signed [17:0] din;
+    lim16 = din[17:16] == {2{din[15]}} ? din[15:0] : {din[17], {15{~din[17]}}};
   endfunction
-
 
   always @(posedge clk) begin
     begin
       if (rst) begin
-        sum_all <= 1'b0;
+        pre_left   <= 18'sd0;
+        pre_right  <= 18'sd0;
+        left_hold  <= 16'sd0;
+        right_hold <= 16'sd0;
+        xleft      <= 16'sd0;
+        xright     <= 16'sd0;
       end else if (cen) begin
-        if (rst_sum) begin
-          sum_all <= 1'b1;
-          if (!sum_all) begin
-            pre_right <= ren ? total_ex : 19'd0;
-            pre_left  <= len ? total_ex : 19'd0;
-          end else begin
-            pre_right <= pre_right + (ren ? total_ex : 19'd0);
-            pre_left  <= pre_left + (len ? total_ex : 19'd0);
-          end
-        end
-        if (c1_enters) begin
-          sum_all <= 1'b0;
-          xleft   <= lim16(pre_left);
-          xright  <= lim16(pre_right);
+        if (cycles == 5'd31) begin
+          left_hold <= lim16(pre_left);
+          pre_left  <= add_left;
+        end else pre_left <= pre_left + add_left;
+        if (cycles == 5'd15) begin
+          right_hold <= lim16(pre_right);
+          pre_right  <= add_right;
+        end else pre_right <= pre_right + add_right;
+        if (cycles == 5'd16) begin
+          xleft  <= left_hold;
+          xright <= right_hold;
         end
       end
     end
     if (auto_ss_wr && device_match) begin
       case (auto_ss_state_idx)
         0: begin
-          pre_left <= auto_ss_data_in[18:0];
+          pre_left <= auto_ss_data_in[17:0];
         end
         1: begin
-          pre_right <= auto_ss_data_in[18:0];
+          pre_right <= auto_ss_data_in[17:0];
         end
         2: begin
-          xleft  <= auto_ss_data_in[15:0];
-          xright <= auto_ss_data_in[31:16];
+          left_hold  <= auto_ss_data_in[15:0];
+          right_hold <= auto_ss_data_in[31:16];
         end
         3: begin
-          sum_all <= auto_ss_data_in[0];
+          xleft  <= auto_ss_data_in[15:0];
+          xright <= auto_ss_data_in[31:16];
         end
         default: begin
         end
@@ -3956,25 +3948,25 @@ module jt51_acc (
 
 
   always_comb begin
-    auto_ss_local_data_out = 32'h0;
-    auto_ss_local_ack      = 1'b0;
+    auto_ss_data_out = 32'h0;
+    auto_ss_ack      = 1'b0;
     if (auto_ss_rd && device_match) begin
       case (auto_ss_state_idx)
         0: begin
-          auto_ss_local_data_out[19-1:0] = pre_left;
-          auto_ss_local_ack              = 1'b1;
+          auto_ss_data_out[18-1:0] = pre_left;
+          auto_ss_ack              = 1'b1;
         end
         1: begin
-          auto_ss_local_data_out[19-1:0] = pre_right;
-          auto_ss_local_ack              = 1'b1;
+          auto_ss_data_out[18-1:0] = pre_right;
+          auto_ss_ack              = 1'b1;
         end
         2: begin
-          auto_ss_local_data_out[31:0] = {xright, xleft};
-          auto_ss_local_ack            = 1'b1;
+          auto_ss_data_out[31:0] = {right_hold, left_hold};
+          auto_ss_ack            = 1'b1;
         end
         3: begin
-          auto_ss_local_data_out[0] = sum_all;
-          auto_ss_local_ack         = 1'b1;
+          auto_ss_data_out[31:0] = {xright, xleft};
+          auto_ss_ack            = 1'b1;
         end
         default: begin
         end
@@ -3982,42 +3974,6 @@ module jt51_acc (
     end
   end
 
-
-
-  reg signed  [15:0] opsum;
-  wire signed [16:0] opsum10 = {{3{op_val[13]}}, op_val} + {total[15], total};
-
-  always @(*) begin
-    if (rst_sum) opsum = sum_en ? {{2{op_val[13]}}, op_val} : 16'd0;
-    else begin
-      if (sum_en)
-        if (opsum10[16] == opsum10[15]) opsum = opsum10[15:0];
-        else begin
-          opsum = opsum10[16] ? 16'h8000 : 16'h7fff;
-        end
-      else opsum = total;
-    end
-  end
-
-  jt51_sh #(
-      .width (16),
-      .stages(8)
-  ) u_acc (
-      .rst                    (rst),
-      .clk                    (clk),
-      .cen                    (cen),
-      .din                    (opsum),
-      .drop                   (total),
-      .auto_ss_rd             (auto_ss_rd),
-      .auto_ss_wr             (auto_ss_wr),
-      .auto_ss_data_in        (auto_ss_data_in),
-      .auto_ss_device_idx     (auto_ss_device_idx),
-      .auto_ss_state_idx      (auto_ss_state_idx),
-      .auto_ss_base_device_idx(auto_ss_base_device_idx + 1),
-      .auto_ss_data_out       (auto_ss_u_acc_data_out),
-      .auto_ss_ack            (auto_ss_u_acc_ack)
-
-  );
 
 
   wire signed [9:0] left_man, right_man;
@@ -4065,6 +4021,7 @@ module jt51_kon (
     input       up_keyon,
     input       csm,
     input       overflow_A,
+    input       csm_start,
 
     output reg          keyon_II,
     input               auto_ss_rd,
@@ -4102,7 +4059,7 @@ module jt51_kon (
   reg  [3:0] cur_op_hot;
 
   always @(posedge clk) begin
-    if (cen) keyon_II <= (csm && overflow_A) || drop;
+    if (cen) keyon_II <= (csm && (overflow_A || csm_start)) || drop;
     if (auto_ss_wr && device_match) begin
       case (auto_ss_state_idx)
         0: begin
@@ -4558,6 +4515,7 @@ module jt51_reg (
 
     input csm,
     input overflow_A,
+    input csm_start,
 
     output [1:0] rl_I,
     output [2:0] fb_II,
@@ -4759,6 +4717,7 @@ module jt51_reg (
       .up_keyon               (up_keyon),
       .csm                    (csm),
       .overflow_A             (overflow_A),
+      .csm_start              (csm_start),
       .keyon_II               (keyon_II),
       .auto_ss_rd             (auto_ss_rd),
       .auto_ss_wr             (auto_ss_wr),
@@ -4989,7 +4948,34 @@ module jt51_mmr (
             REG_CTW     =   8'h1b,
             REG_DUMP    =   8'h1f;
 
-  reg csm;
+  reg        csm;
+  reg  [5:0] csm_load_count;
+  reg        load_A_last;
+  wire       csm_load_start = |csm_load_count;
+
+  // A simultaneous Timer-A start and CSM enable creates one automatic key-on
+  // window. Delayed CSM enable while Timer A is already loaded does not.
+  always @(posedge clk, posedge rst) begin
+    if (rst) begin
+      csm_load_count <= 6'd0;
+      load_A_last    <= 1'b0;
+    end else if (auto_ss_wr && device_match) begin
+      case (auto_ss_state_idx)
+        2: begin
+          csm_load_count <= auto_ss_data_in[19:14];
+        end
+        3: begin
+          load_A_last <= auto_ss_data_in[7];
+        end
+        default: begin
+        end
+      endcase
+    end else if (cen) begin
+      load_A_last <= load_A;
+      if (load_A && !load_A_last && csm) csm_load_count <= 6'd32;
+      else if (csm_load_count != 0) csm_load_count <= csm_load_count - 1'b1;
+    end
+  end
 
   always @(posedge clk, posedge rst) begin : memory_mapped_registers
     if (rst) begin
@@ -5027,32 +5013,32 @@ module jt51_mmr (
           value_B   <= auto_ss_data_in[31:24];
         end
         2: begin
-          lfo_amd    <= auto_ss_data_in[6:0];
-          lfo_pmd    <= auto_ss_data_in[13:7];
-          nfrq       <= auto_ss_data_in[18:14];
-          up_ch      <= auto_ss_data_in[26:24];
-          lfo_w      <= auto_ss_data_in[28:27];
-          up_op      <= auto_ss_data_in[30:29];
-          clr_flag_A <= auto_ss_data_in[31];
+          lfo_amd <= auto_ss_data_in[6:0];
+          lfo_pmd <= auto_ss_data_in[13:7];
+          nfrq    <= auto_ss_data_in[24:20];
         end
         3: begin
-          clr_flag_B   <= auto_ss_data_in[0];
-          csm          <= auto_ss_data_in[1];
-          ct2          <= auto_ss_data_in[2];
-          enable_irq_B <= auto_ss_data_in[3];
-          lfo_up       <= auto_ss_data_in[4];
-          ne           <= auto_ss_data_in[5];
-          up_amsen     <= auto_ss_data_in[6];
-          up_d1l       <= auto_ss_data_in[7];
-          up_dt1       <= auto_ss_data_in[8];
-          up_dt2       <= auto_ss_data_in[9];
-          up_kc        <= auto_ss_data_in[10];
-          up_keyon     <= auto_ss_data_in[11];
-          up_kf        <= auto_ss_data_in[12];
-          up_ks        <= auto_ss_data_in[13];
-          up_pms       <= auto_ss_data_in[14];
-          up_rl        <= auto_ss_data_in[15];
-          up_tl        <= auto_ss_data_in[16];
+          up_ch        <= auto_ss_data_in[2:0];
+          lfo_w        <= auto_ss_data_in[4:3];
+          up_op        <= auto_ss_data_in[6:5];
+          clr_flag_A   <= auto_ss_data_in[8];
+          clr_flag_B   <= auto_ss_data_in[9];
+          csm          <= auto_ss_data_in[10];
+          ct2          <= auto_ss_data_in[11];
+          enable_irq_B <= auto_ss_data_in[12];
+          lfo_up       <= auto_ss_data_in[13];
+          ne           <= auto_ss_data_in[14];
+          up_amsen     <= auto_ss_data_in[15];
+          up_d1l       <= auto_ss_data_in[16];
+          up_dt1       <= auto_ss_data_in[17];
+          up_dt2       <= auto_ss_data_in[18];
+          up_kc        <= auto_ss_data_in[19];
+          up_keyon     <= auto_ss_data_in[20];
+          up_kf        <= auto_ss_data_in[21];
+          up_ks        <= auto_ss_data_in[22];
+          up_pms       <= auto_ss_data_in[23];
+          up_rl        <= auto_ss_data_in[24];
+          up_tl        <= auto_ss_data_in[25];
         end
         default: begin
         end
@@ -5136,7 +5122,6 @@ module jt51_mmr (
         end
       end else begin  /* clear once-only bits */
 
-        csm                      <= 0;
         lfo_up                   <= 0;
         {clr_flag_B, clr_flag_A} <= 2'd0;
       end
@@ -5153,10 +5138,10 @@ module jt51_mmr (
     end else if (auto_ss_wr && device_match) begin
       case (auto_ss_state_idx)
         2: begin
-          busy_cnt <= auto_ss_data_in[23:19];
+          busy_cnt <= auto_ss_data_in[29:25];
         end
         3: begin
-          busy <= auto_ss_data_in[17];
+          busy <= auto_ss_data_in[26];
         end
         default: begin
         end
@@ -5180,13 +5165,11 @@ module jt51_mmr (
           auto_ss_local_ack            = 1'b1;
         end
         2: begin
-          auto_ss_local_data_out[31:0] = {
-            clr_flag_A, up_op, lfo_w, up_ch, busy_cnt, nfrq, lfo_pmd, lfo_amd
-          };
-          auto_ss_local_ack = 1'b1;
+          auto_ss_local_data_out[29:0] = {busy_cnt, nfrq, csm_load_count, lfo_pmd, lfo_amd};
+          auto_ss_local_ack            = 1'b1;
         end
         3: begin
-          auto_ss_local_data_out[17:0] = {
+          auto_ss_local_data_out[26:0] = {
             busy,
             up_tl,
             up_rl,
@@ -5204,7 +5187,12 @@ module jt51_mmr (
             enable_irq_B,
             ct2,
             csm,
-            clr_flag_B
+            clr_flag_B,
+            clr_flag_A,
+            load_A_last,
+            up_op,
+            lfo_w,
+            up_ch
           };
           auto_ss_local_ack = 1'b1;
         end
@@ -5243,6 +5231,7 @@ module jt51_mmr (
 
       .csm       (csm),
       .overflow_A(overflow_A),
+      .csm_start (csm_load_start),
 
       .rl_I (rl_I),
       .fb_II(fb_II),
@@ -5626,6 +5615,7 @@ module jt51 (
       .rst                    (rst),
       .clk                    (clk),
       .cen                    (cen_p1),
+      .cycles                 (cycles),
       .m1_enters              (m1_enters),
       .m2_enters              (m2_enters),
       .c1_enters              (c1_enters),
@@ -5734,7 +5724,7 @@ module jt51 (
       .auto_ss_data_in        (auto_ss_data_in),
       .auto_ss_device_idx     (auto_ss_device_idx),
       .auto_ss_state_idx      (auto_ss_state_idx),
-      .auto_ss_base_device_idx(auto_ss_base_device_idx + 28),
+      .auto_ss_base_device_idx(auto_ss_base_device_idx + 27),
       .auto_ss_data_out       (auto_ss_u_mmr_data_out),
       .auto_ss_ack            (auto_ss_u_mmr_ack)
 

@@ -70,10 +70,11 @@ captures registers written with `<=` in an `always` block).
 
 ### Local patches that must survive a jt51 update
 
-`rtl/jt51/` is a vendored snapshot of jotego/jt51 (currently upstream `985a573`,
-2026-07-29). Two edits are carried on top and are commented as such in the files
-themselves - re-apply both after any re-import, or the generator output changes
-silently:
+`rtl/jt51/` is a vendored snapshot of jotego/jt51 (currently upstream `2ca6601`,
+2026-10-19). Three edits are carried on top and are commented as such in the files
+themselves - re-apply all of them after any re-import, or the generator output changes
+silently. Upstream's 2026-10 envelope rework (`31c64cf`, `c3d40f0`) does not fix the
+`jt51_pg.v` issue below: without the patch R-Type's 0x34 still dies in ~0.3 s.
 
 * `jt51_sh.v` - the clocked shift moved out of the genvar `generate` to module
   scope, so the generator injects its read/restore logic once instead of per

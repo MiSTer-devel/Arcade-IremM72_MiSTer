@@ -340,7 +340,10 @@ same order, with retrigger intervals matching to 0.3%.
 
 The fault was in jt51, and the update to upstream `985a573` did not fix it -
 `jt51_lfo.v`, `jt51_pm.v`, `jt51_op.v` and `jt51_kon.v` have had no upstream
-commits since 2022.
+commits since 2022. Nor did upstream `2ca6601` (2026-10-19), which reworked
+`jt51_eg.v` against silicon captures but left `jt51_pg.v` alone: tested in the
+sim without the patch below, 0x34 lasts ~0.35 s (vs 0.25 s at `985a573`) against
+1.04 s in `irem_emu`. With the patch both versions last 1.04 s.
 
 **Mechanism.** `jt51_pg` computes `keycode_III` *after* `jt51_pm` has added the
 LFO's pitch modulation, and that same signal is what `jt51_eg` uses for key
